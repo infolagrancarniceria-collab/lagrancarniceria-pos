@@ -31,6 +31,12 @@ function derivarCifras(resumen: ResumenSesion) {
   const creditoOtorgado = resumen.ventasPorMedio.credito ?? 0;
   const ventaTransferenciaHoy = resumen.ventasPorMedio.transferencia ?? 0;
   const sumaCuatroLineas = ventaEfectivoHoy + ventaTarjetaHoy + creditoOtorgado + ventaTransferenciaHoy;
+  // Pedido web y venta mayorista pendientes de hoy — mismo mecanismo que
+  // crédito simple (quedan en "cobrado=false" hasta que alguien los cobra
+  // en "Créditos pendientes"), pero NO entran a sumaCuatroLineas (ese
+  // desglose es solo de "Medios de Pago", igual que antes).
+  const pedidoWebOtorgado = resumen.ventasPorMedio.pedido_web ?? 0;
+  const mayoristaOtorgado = resumen.ventasPorMedio.mayorista ?? 0;
 
   // "Abonos recibidos en efectivo" de la planilla: cualquier cobro de
   // crédito/transferencia/pedido web/mayorista de OTRO día que se cobró
@@ -51,22 +57,46 @@ function derivarCifras(resumen: ResumenSesion) {
   const diferenciaTerminal =
     resumen.sesion.totalTerminalTarjetas != null ? resumen.sesion.totalTerminalTarjetas - tarjetasSistema : null;
 
+  // Transferencia, pedido web y venta mayorista funcionan igual que
+  // crédito simple (ver PagoVenta.medio en el schema): quedan "pendientes"
+  // hasta que alguien las marca cobradas en "Créditos pendientes" — una
+  // transferencia SÍ nace confirmada de inmediato por defecto (ver
+  // transferenciaPendiente en PuntoDeVenta.tsx), así que normalmente no se
+  // nota, pero la marcada "pendiente de confirmar" se trata igual que un
+  // crédito hasta que se confirma. Se suman acá, aparte de creditoPagado*,
+  // para no mezclar el desglose de "Créditos" (que sigue siendo solo
+  // crédito simple) con el total que de verdad hay que sumar a "Total
+  // esperado".
+  const pendientesPagadosHoy =
+    resumen.totalCobrosTransferencia + resumen.totalCobrosPedidoWeb + resumen.totalCobrosMayorista;
+  // Abonos de los cuatro tipos juntos — lo que de verdad se suma a "Total
+  // esperado" en el resumen de movimientos (ver más abajo).
+  const abonosTotal = creditoPagadoTotal + pendientesPagadosHoy;
+  // Todo lo "otorgado hoy" en alguno de los cuatro medios pendientes — no
+  // es plata real todavía, se resta en la verificación (ver abajo), igual
+  // que ya se hacía solo con crédito simple.
+  const totalPendienteOtorgadoHoy = creditoOtorgado + ventaTransferenciaHoy + pedidoWebOtorgado + mayoristaOtorgado;
+
   // "Total esperado" del resumen de movimientos: fondo fijo + venta total
-  // (efectivo + tarjeta + transferencia + crédito otorgado) + abonos
-  // recibidos − retiros REALES + ingresos. "Reales" excluye el retiro que
-  // se hace justo antes de cerrar para ir al banco (RetiroCaja.esDepositoBanco)
-  // — a pedido del usuario, esa plata sigue siendo de la empresa, solo
-  // cambia de lugar, y recién se decide cuánto retirar DESPUÉS de ver este
-  // total (ver "Hacer un retiro antes de cerrar" más abajo).
+  // (todos los medios, incluidos los pendientes) + abonos recibidos
+  // (cualquiera de los cuatro tipos pendientes que se cobró hoy, sea de
+  // hoy o de otro día) − retiros REALES + ingresos. "Reales" excluye el
+  // retiro que se hace justo antes de cerrar para ir al banco
+  // (RetiroCaja.esDepositoBanco) — a pedido del usuario, esa plata sigue
+  // siendo de la empresa, solo cambia de lugar, y recién se decide cuánto
+  // retirar DESPUÉS de ver este total (ver "Hacer un retiro antes de
+  // cerrar" más abajo).
   const totalRetirosReales = resumen.totalRetirosReales;
   const totalEsperado =
-    resumen.sesion.fondoFijoInicial + resumen.totalVentas + creditoPagadoTotal - totalRetirosReales + resumen.totalIngresos;
+    resumen.sesion.fondoFijoInicial + resumen.totalVentas + abonosTotal - totalRetirosReales + resumen.totalIngresos;
 
   return {
     ventaEfectivoHoy,
     ventaTarjetaHoy,
     creditoOtorgado,
     ventaTransferenciaHoy,
+    pedidoWebOtorgado,
+    mayoristaOtorgado,
     sumaCuatroLineas,
     abonosEfectivo,
     creditoPagadoEfectivo,
@@ -74,6 +104,9 @@ function derivarCifras(resumen: ResumenSesion) {
     creditoPagadoTransferencia,
     creditoCondonado,
     creditoPagadoTotal,
+    pendientesPagadosHoy,
+    abonosTotal,
+    totalPendienteOtorgadoHoy,
     tarjetasSistema,
     diferenciaTerminal,
     totalRetirosReales,
@@ -84,28 +117,32 @@ function derivarCifras(resumen: ResumenSesion) {
 // Comparación "real vs esperado" al cerrar — a pedido del usuario, ya no
 // se muestra un "Efectivo esperado en caja" aparte: ahora se compara lo
 // que de verdad se verificó (efectivo contado a mano + lo que marca el
-// terminal de tarjetas + lo que el sistema registró en transferencias,
-// que no se verifica a mano porque ya queda marcado en la venta misma)
-// contra el "Total esperado" del resumen de movimientos, SIN el crédito
-// simple otorgado — a pedido del usuario, ese % es solo para ver el
-// porcentaje de dinero faltante de verdad, y el crédito pendiente de
-// cobro no es un faltante (es normal que todavía no sea plata real). La
-// diferencia se expresa como % sobre la venta total del día.
-// efectivoContado va SIEMPRE bruto (antes de cualquier retiro para el
-// banco) — esa decisión se toma después de ver este número, no antes.
+// terminal de tarjetas) contra el "Total esperado" del resumen de
+// movimientos, SIN lo que esté otorgado hoy en crédito simple,
+// transferencia, pedido web o venta mayorista pendientes — a pedido del
+// usuario, ese % es solo para ver el porcentaje de dinero faltante de
+// verdad, y nada de eso es un faltante (es normal que todavía no sea
+// plata real). Transferencia YA NO tiene una tercera pata aparte en
+// "Total real": una transferencia se trata igual que un crédito —si está
+// confirmada (lo normal, ver transferenciaPendiente en PuntoDeVenta.tsx),
+// su plata ya entró a "Total esperado" como un abono (pendientesPagadosHoy
+// arriba); si quedó pendiente de confirmar, no cuenta todavía, igual que
+// un crédito sin cobrar. La diferencia se expresa como % sobre la venta
+// total del día. efectivoContado va SIEMPRE bruto (antes de cualquier
+// retiro para el banco) — esa decisión se toma después de ver este
+// número, no antes.
 function calcularVerificacion(
   resumen: ResumenSesion,
   c: ReturnType<typeof derivarCifras>,
   efectivoContadoBruto: number,
   terminalTarjetas: number | null
 ) {
-  const transferenciaSistema = resumen.totalPorMedio.transferencia ?? 0;
   const terminalUsado = terminalTarjetas ?? c.tarjetasSistema;
-  const totalReal = efectivoContadoBruto + terminalUsado + transferenciaSistema;
-  const totalEsperadoVerificacion = c.totalEsperado - c.creditoOtorgado;
+  const totalReal = efectivoContadoBruto + terminalUsado;
+  const totalEsperadoVerificacion = c.totalEsperado - c.totalPendienteOtorgadoHoy;
   const diferencia = totalReal - totalEsperadoVerificacion;
   const porcentaje = resumen.totalVentas > 0 ? (diferencia / resumen.totalVentas) * 100 : 0;
-  return { transferenciaSistema, totalReal, totalEsperadoVerificacion, diferencia, porcentaje };
+  return { totalReal, totalEsperadoVerificacion, diferencia, porcentaje };
 }
 
 // Segundo reseteo a pedido del usuario: tres recuadros bien separados y
@@ -187,10 +224,10 @@ function ResumenCierre({ resumen, titulo }: { resumen: ResumenSesion; titulo: st
           </tr>
           <tr>
             <td>
-              + Abonos (créditos pendientes pagados)
-              {c.creditoPagadoTotal === 0 && <span className="ayuda"> (ningún crédito se cobró hoy)</span>}
+              + Abonos (pendientes pagados: crédito, transferencia, pedido web, mayorista)
+              {c.abonosTotal === 0 && <span className="ayuda"> (no se cobró ningún pendiente hoy)</span>}
             </td>
-            <td>{formatoCLP(c.creditoPagadoTotal)}</td>
+            <td>{formatoCLP(c.abonosTotal)}</td>
           </tr>
           <tr>
             <td>− Retiros</td>
@@ -338,9 +375,17 @@ function ResumenCierre({ resumen, titulo }: { resumen: ResumenSesion; titulo: st
         )}
 
         <details>
-          <summary className="ayuda">Otros detalles (transferencia de venta directa, pedido web, mayorista)</summary>
+          <summary className="ayuda">Otros detalles (transferencia, pedido web, mayorista)</summary>
+          <p className="ayuda" style={{ marginTop: 0 }}>
+            Una transferencia queda confirmada de inmediato salvo que se marque "pendiente de confirmar" al
+            registrar el pago (ver Punto de Venta) — recién ahí cuenta como pendiente, igual que un pedido web o una
+            venta mayorista, hasta que alguien la cobre en "Créditos pendientes".
+          </p>
           <p>
-            <strong>Transferencias confirmadas hoy:</strong> {formatoCLP(resumen.totalCobrosTransferencia)}
+            <strong>Transferencia otorgada hoy (confirmada + pendiente):</strong> {formatoCLP(c.ventaTransferenciaHoy)}
+          </p>
+          <p>
+            <strong>Transferencias cobradas/confirmadas hoy:</strong> {formatoCLP(resumen.totalCobrosTransferencia)}
           </p>
           <p>
             <strong>Pedidos web pendientes hoy:</strong> {formatoCLP(resumen.ventasPorMedio.pedido_web ?? 0)}
@@ -452,7 +497,7 @@ function InformeCierreBoleta({
           </tr>
           <tr>
             <td>+ Abonos</td>
-            <td>+{formatoCLP(c.creditoPagadoTotal)}</td>
+            <td>+{formatoCLP(c.abonosTotal)}</td>
           </tr>
           <tr>
             <td>− Retiros</td>
@@ -482,16 +527,12 @@ function InformeCierreBoleta({
                 <td>Terminal de tarjetas</td>
                 <td>{formatoCLP(terminalTarjetas ?? c.tarjetasSistema)}</td>
               </tr>
-              <tr>
-                <td>Transferencia (sistema)</td>
-                <td>{formatoCLP(v.transferenciaSistema)}</td>
-              </tr>
               <tr className="lista-calculo-total">
                 <td>Total real</td>
                 <td>{formatoCLP(v.totalReal)}</td>
               </tr>
               <tr>
-                <td>Total esperado (sin crédito simple pendiente)</td>
+                <td>Total esperado (sin pendientes de cobro)</td>
                 <td>{formatoCLP(v.totalEsperadoVerificacion)}</td>
               </tr>
               <tr className="lista-calculo-total">
@@ -712,10 +753,6 @@ export default function CerrarCaja() {
                   <td>Terminal de tarjetas</td>
                   <td>{formatoCLP(cerrada.sesion.totalTerminalTarjetas ?? cCerrada.tarjetasSistema)}</td>
                 </tr>
-                <tr>
-                  <td>Transferencia (sistema)</td>
-                  <td>{formatoCLP(v.transferenciaSistema)}</td>
-                </tr>
                 <tr className="lista-calculo-total">
                   <td>= Total real</td>
                   <td>{formatoCLP(v.totalReal)}</td>
@@ -746,11 +783,11 @@ export default function CerrarCaja() {
                 />
               </div>
               <p className="ayuda">
-                Es la diferencia (real menos esperado, sin contar el crédito simple pendiente de cobro) expresada
-                como porcentaje de la venta total del período — es solo el porcentaje de dinero que realmente falta
-                o sobra, no se mezcla con crédito que todavía no se cobra. En{" "}
-                <Link to="/caja/cuadratura">Cuadratura de caja</Link> se puede ver este mismo porcentaje día por día
-                y acumulado para un período.
+                Es la diferencia (real menos esperado, sin contar lo pendiente de cobro en crédito simple,
+                transferencia, pedido web o venta mayorista) expresada como porcentaje de la venta total del
+                período — es solo el porcentaje de dinero que realmente falta o sobra, no se mezcla con lo que
+                todavía no se cobra. En <Link to="/caja/cuadratura">Cuadratura de caja</Link> se puede ver este mismo
+                porcentaje día por día y acumulado para un período.
               </p>
 
               {dif !== 0 && (
@@ -767,7 +804,7 @@ export default function CerrarCaja() {
                     onClick={() =>
                       navigate("/asistente", {
                         state: {
-                          mensajeInicial: `Al cerrar la caja (sesión ${cerrada.sesion.id}, del ${new Date(cerrada.sesion.fechaApertura).toLocaleDateString("es-CL")}) quedó una diferencia de ${formatoCLP(dif)} (${dif < 0 ? "falta" : "sobra"}) entre el total real (efectivo contado + terminal tarjetas + transferencia) y el total esperado del resumen de movimientos, sin contar el crédito simple pendiente de cobro. Revisa el detalle de esa sesión y dime a qué se puede deber.`,
+                          mensajeInicial: `Al cerrar la caja (sesión ${cerrada.sesion.id}, del ${new Date(cerrada.sesion.fechaApertura).toLocaleDateString("es-CL")}) quedó una diferencia de ${formatoCLP(dif)} (${dif < 0 ? "falta" : "sobra"}) entre el total real (efectivo contado + terminal tarjetas) y el total esperado del resumen de movimientos, sin contar lo pendiente de cobro en crédito simple, transferencia, pedido web o venta mayorista. Revisa el detalle de esa sesión y dime a qué se puede deber.`,
                         },
                       })
                     }
@@ -912,16 +949,12 @@ export default function CerrarCaja() {
                   <td>Terminal de tarjetas</td>
                   <td>{formatoCLP(terminalTarjetasNum ?? (c?.tarjetasSistema ?? 0))}</td>
                 </tr>
-                <tr>
-                  <td>Transferencia (sistema)</td>
-                  <td>{formatoCLP(verificacion.transferenciaSistema)}</td>
-                </tr>
                 <tr className="lista-calculo-total">
                   <td>= Total real</td>
                   <td>{formatoCLP(verificacion.totalReal)}</td>
                 </tr>
                 <tr>
-                  <td>Total esperado (sin crédito simple pendiente)</td>
+                  <td>Total esperado (sin pendientes de cobro)</td>
                   <td>{formatoCLP(verificacion.totalEsperadoVerificacion)}</td>
                 </tr>
                 <tr className="lista-calculo-total">

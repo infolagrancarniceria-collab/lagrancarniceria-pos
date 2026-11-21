@@ -106,6 +106,11 @@ export default function PuntoDeVenta() {
   const [medioPago, setMedioPago] = useState<MedioPago>("efectivo");
   const [montoPago, setMontoPago] = useState("");
   const [clienteSeleccionado, setClienteSeleccionado] = useState<Cliente | null>(null);
+  // Solo aplica con medioPago "transferencia" — por defecto queda
+  // confirmada (cobrada) de inmediato, igual que antes de que existiera
+  // este checkbox; se marca true solo cuando el cajero todavía no vio la
+  // plata entrar a la cuenta (ver agregarPago en server/routes/caja.ts).
+  const [transferenciaPendiente, setTransferenciaPendiente] = useState(false);
   const [descuentoTipo, setDescuentoTipo] = useState<"porcentaje" | "monto_fijo">("porcentaje");
   const [descuentoValor, setDescuentoValor] = useState("");
   const [mostrarFormDescuento, setMostrarFormDescuento] = useState(false);
@@ -701,10 +706,12 @@ export default function PuntoDeVenta() {
         clienteId:
           medioPago === "credito" || medioPago === "transferencia" ? clienteSeleccionado!.id : undefined,
         montoEntregado: medioPago === "efectivo" ? monto : undefined,
+        transferenciaPendiente: medioPago === "transferencia" ? transferenciaPendiente : undefined,
       });
       actualizarVenta(actualizada);
       setMontoPago("");
       setClienteSeleccionado(null);
+      setTransferenciaPendiente(false);
       // Si este pago ya deja los pagos cubriendo el total completo (el caso
       // normal: un solo pago que paga toda la venta), se confirma sola — a
       // pedido del usuario, para no tener que cerrar esta ventana y apretar
@@ -1262,6 +1269,16 @@ export default function PuntoDeVenta() {
                       onSeleccionar={setClienteSeleccionado}
                       autoFocusRef={inputClienteNombreRef}
                     />
+                  )}
+                  {medioPago === "transferencia" && (
+                    <label className="ayuda" style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+                      <input
+                        type="checkbox"
+                        checked={transferenciaPendiente}
+                        onChange={(e) => setTransferenciaPendiente(e.target.checked)}
+                      />
+                      Todavía no veo la plata (pendiente de confirmar)
+                    </label>
                   )}
                   <input
                     ref={inputMontoPagoRef}

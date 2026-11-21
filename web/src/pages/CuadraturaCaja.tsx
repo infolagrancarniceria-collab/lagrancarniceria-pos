@@ -26,14 +26,23 @@ function totalEsperadoDia(
   return dia.sesion.fondoFijoInicial + dia.totalVentas + abonos - dia.totalRetirosReales + dia.totalIngresos;
 }
 
-// Abonos recibidos de verdad (créditos cobrados hoy, cualquier medio, sin
-// contar los condonados) de UN día — mismo criterio que
-// derivarCifras().creditoPagadoTotal en CerrarCaja.tsx.
-function abonosDia(dia: { cobrosCreditoPorMedio: Record<string, number> }): number {
+// Abonos recibidos de verdad (crédito, transferencia, pedido web y
+// mayorista pendientes que se cobraron hoy, cualquier medio, sin contar
+// los condonados) de UN día — mismo criterio que derivarCifras().abonosTotal
+// en CerrarCaja.tsx.
+function abonosDia(dia: {
+  cobrosCreditoPorMedio: Record<string, number>;
+  totalCobrosTransferencia: number;
+  totalCobrosPedidoWeb: number;
+  totalCobrosMayorista: number;
+}): number {
   return (
     (dia.cobrosCreditoPorMedio.efectivo ?? 0) +
     (dia.cobrosCreditoPorMedio.tarjeta ?? 0) +
-    (dia.cobrosCreditoPorMedio.transferencia ?? 0)
+    (dia.cobrosCreditoPorMedio.transferencia ?? 0) +
+    dia.totalCobrosTransferencia +
+    dia.totalCobrosPedidoWeb +
+    dia.totalCobrosMayorista
   );
 }
 
@@ -41,10 +50,12 @@ function abonosDia(dia: { cobrosCreditoPorMedio: Record<string, number> }): numb
 // calcularVerificacion() en CerrarCaja.tsx. efectivoContado persistido en
 // la sesión queda NETO del retiro para el banco, así que se reconstruye
 // el bruto (lo contado antes de ese retiro) sumándolo de vuelta — ver
-// RetiroCaja.esDepositoBanco. El crédito simple otorgado se resta del
-// total esperado antes de comparar — a pedido del usuario, este % es
-// solo para ver el porcentaje de dinero faltante de verdad, el crédito
-// pendiente de cobro no es un faltante.
+// RetiroCaja.esDepositoBanco. Lo otorgado hoy en crédito simple,
+// transferencia, pedido web o venta mayorista pendientes se resta del
+// total esperado antes de comparar (transferencia YA NO es una tercera
+// pata de "Total real": se trata igual que crédito, ver CerrarCaja.tsx) —
+// a pedido del usuario, este % es solo para ver el porcentaje de dinero
+// faltante de verdad, nada de eso pendiente es un faltante.
 function calcularVerificacionDia(
   dia: {
     totalVentas: number;
@@ -58,9 +69,13 @@ function calcularVerificacionDia(
   if (dia.sesion.efectivoContado == null) return null;
   const efectivoContadoBruto = dia.sesion.efectivoContado + dia.totalRetiroBancario;
   const terminal = dia.sesion.totalTerminalTarjetas ?? dia.totalPorMedio.tarjeta ?? 0;
-  const transferencia = dia.totalPorMedio.transferencia ?? 0;
-  const totalReal = efectivoContadoBruto + terminal + transferencia;
-  const totalEsperadoVerificacion = totalEsperado - (dia.ventasPorMedio.credito ?? 0);
+  const totalReal = efectivoContadoBruto + terminal;
+  const totalPendienteOtorgadoHoy =
+    (dia.ventasPorMedio.credito ?? 0) +
+    (dia.ventasPorMedio.transferencia ?? 0) +
+    (dia.ventasPorMedio.pedido_web ?? 0) +
+    (dia.ventasPorMedio.mayorista ?? 0);
+  const totalEsperadoVerificacion = totalEsperado - totalPendienteOtorgadoHoy;
   const diferencia = totalReal - totalEsperadoVerificacion;
   const porcentaje = dia.totalVentas > 0 ? (diferencia / dia.totalVentas) * 100 : 0;
   return { totalReal, totalEsperadoVerificacion, diferencia, porcentaje };
@@ -175,7 +190,7 @@ function DiaCuadratura({ dia, onCorregir }: { dia: ResumenSesion; onCorregir: ()
               <td>{formatoCLP(dia.sesion.fondoFijoInicial)}</td>
             </tr>
             <tr>
-              <td>+ Abonos (créditos pendientes pagados)</td>
+              <td>+ Abonos (pendientes pagados: crédito, transferencia, pedido web, mayorista)</td>
               <td>+{formatoCLP(abonos)}</td>
             </tr>
             <tr>
@@ -224,16 +239,12 @@ function DiaCuadratura({ dia, onCorregir }: { dia: ResumenSesion; onCorregir: ()
                   <td>Terminal de tarjetas</td>
                   <td>{formatoCLP(dia.sesion.totalTerminalTarjetas ?? dia.totalPorMedio.tarjeta ?? 0)}</td>
                 </tr>
-                <tr>
-                  <td>Transferencia (sistema)</td>
-                  <td>{formatoCLP(dia.totalPorMedio.transferencia ?? 0)}</td>
-                </tr>
                 <tr className="lista-calculo-total">
                   <td>= Total real</td>
                   <td>{formatoCLP(v.totalReal)}</td>
                 </tr>
                 <tr>
-                  <td>Total esperado (sin crédito simple pendiente)</td>
+                  <td>Total esperado (sin pendientes de cobro)</td>
                   <td>{formatoCLP(v.totalEsperadoVerificacion)}</td>
                 </tr>
                 <tr>
@@ -344,22 +355,28 @@ export default function CuadraturaCaja() {
           totalIngresos: datos.totalGeneral.totalIngresos,
           sesion: { fondoFijoInicial: datos.totalGeneral.fondoFijoInicial },
         },
-        datos.totalGeneral.totalAbonosCredito
+        datos.totalGeneral.totalAbonosPendientes
       )
     : 0;
   // Verificación acumulada — suma cada día su propio efectivo
   // contado BRUTO (reconstruido, ver calcularVerificacionDia) y su propio
-  // terminal de tarjetas (o el sistema si no se cargó ese día), más la
-  // transferencia del sistema de todo el rango.
+  // terminal de tarjetas (o el sistema si no se cargó ese día). La
+  // transferencia YA NO es una tercera pata acá — se trata igual que
+  // crédito/pedido web/mayorista (ver calcularVerificacionDia arriba).
   const efectivoContadoBrutoGeneral =
     datos?.dias.reduce((s, d) => s + (d.sesion.efectivoContado ?? 0) + d.totalRetiroBancario, 0) ?? 0;
   const terminalGeneral =
     datos?.dias.reduce((s, d) => s + (d.sesion.totalTerminalTarjetas ?? d.totalPorMedio.tarjeta ?? 0), 0) ?? 0;
-  const transferenciaGeneral = datos?.totalGeneral.totalPorMedio.transferencia ?? 0;
-  const totalRealGeneral = efectivoContadoBrutoGeneral + terminalGeneral + transferenciaGeneral;
-  // Sin el crédito simple otorgado — a pedido del usuario, este % es solo
-  // para ver el porcentaje de dinero faltante de verdad.
-  const totalEsperadoVerificacionGeneral = totalEsperadoGeneral - (datos?.totalGeneral.ventasPorMedio.credito ?? 0);
+  const totalRealGeneral = efectivoContadoBrutoGeneral + terminalGeneral;
+  // Sin lo otorgado pendiente (crédito, transferencia, pedido web,
+  // mayorista) — a pedido del usuario, este % es solo para ver el
+  // porcentaje de dinero faltante de verdad.
+  const totalPendienteOtorgadoGeneral =
+    (datos?.totalGeneral.ventasPorMedio.credito ?? 0) +
+    (datos?.totalGeneral.ventasPorMedio.transferencia ?? 0) +
+    (datos?.totalGeneral.ventasPorMedio.pedido_web ?? 0) +
+    (datos?.totalGeneral.ventasPorMedio.mayorista ?? 0);
+  const totalEsperadoVerificacionGeneral = totalEsperadoGeneral - totalPendienteOtorgadoGeneral;
   // Diferencia "en bruto" de todo el rango (informativa, igual criterio
   // que Total real/Total esperado de arriba) — un día todavía abierto no
   // tiene efectivo contado ni terminal cargados, así que contribuye con
@@ -499,8 +516,8 @@ export default function CuadraturaCaja() {
                       <td>{formatoCLP(datos.totalGeneral.fondoFijoInicial)}</td>
                     </tr>
                     <tr>
-                      <td>+ Abonos (créditos pendientes pagados)</td>
-                      <td>+{formatoCLP(datos.totalGeneral.totalAbonosCredito)}</td>
+                      <td>+ Abonos (pendientes pagados: crédito, transferencia, pedido web, mayorista)</td>
+                      <td>+{formatoCLP(datos.totalGeneral.totalAbonosPendientes)}</td>
                     </tr>
                     <tr>
                       <td>− Retiros</td>
@@ -547,16 +564,12 @@ export default function CuadraturaCaja() {
                       <td>Terminal de tarjetas</td>
                       <td>{formatoCLP(terminalGeneral)}</td>
                     </tr>
-                    <tr>
-                      <td>Transferencia (sistema)</td>
-                      <td>{formatoCLP(transferenciaGeneral)}</td>
-                    </tr>
                     <tr className="lista-calculo-total">
                       <td>= Total real</td>
                       <td>{formatoCLP(totalRealGeneral)}</td>
                     </tr>
                     <tr>
-                      <td>Total esperado (sin crédito simple pendiente)</td>
+                      <td>Total esperado (sin pendientes de cobro)</td>
                       <td>{formatoCLP(totalEsperadoVerificacionGeneral)}</td>
                     </tr>
                     <tr>

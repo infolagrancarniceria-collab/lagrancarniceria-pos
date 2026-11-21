@@ -258,14 +258,20 @@ export async function calcularResumenSesion(sesionId: number) {
   const cobrosCreditoPorMedio: Record<string, number> = { efectivo: 0, tarjeta: 0, transferencia: 0, condonado: 0 };
   for (const cobro of cobrosHoy) {
     totalPorMedio[cobro.medioCobro!] = (totalPorMedio[cobro.medioCobro!] ?? 0) + cobro.monto;
+    // "condonado" (perdonado, ver POST /creditos/:pagoId/condonar) no es
+    // plata recibida de verdad — se deja fuera de los cuatro totales de
+    // abajo, que alimentan "Total esperado" en Cerrar caja/Cuadratura (ver
+    // derivarCifras en CerrarCaja.tsx): si se contara, una deuda perdonada
+    // aparecería como si se hubiera cobrado.
+    const esCobroReal = cobro.medioCobro !== "condonado";
     if (cobro.medio === "transferencia") {
-      totalCobrosTransferencia += cobro.monto;
+      if (esCobroReal) totalCobrosTransferencia += cobro.monto;
     } else if (cobro.medio === "pedido_web") {
-      totalCobrosPedidoWeb += cobro.monto;
+      if (esCobroReal) totalCobrosPedidoWeb += cobro.monto;
     } else if (cobro.medio === "mayorista") {
-      totalCobrosMayorista += cobro.monto;
+      if (esCobroReal) totalCobrosMayorista += cobro.monto;
     } else {
-      totalCobrosCredito += cobro.monto;
+      if (esCobroReal) totalCobrosCredito += cobro.monto;
       cobrosCreditoPorMedio[cobro.medioCobro!] = (cobrosCreditoPorMedio[cobro.medioCobro!] ?? 0) + cobro.monto;
     }
   }
@@ -476,15 +482,22 @@ cajaRouter.get("/cuadratura", async (req, res) => {
       totalAjustesTarjeta: acc.totalAjustesTarjeta + dia.totalAjustesTarjeta,
       totalGastos: acc.totalGastos + dia.totalGastos,
       totalGastosEfectivo: acc.totalGastosEfectivo + dia.totalGastosEfectivo,
-      // Abonos recibidos de verdad (créditos cobrados, cualquier medio,
-      // SIN contar los condonados — esos no son plata real) — a pedido
-      // del usuario, para "Saldo final" (ver CerrarCaja.tsx): ya no resta
-      // gastos, mezcla todos los medios de pago y SÍ suma los abonos.
-      totalAbonosCredito:
-        acc.totalAbonosCredito +
+      // Abonos recibidos de verdad (crédito, transferencia, pedido web y
+      // venta mayorista pendientes que se cobraron, cualquier medio, SIN
+      // contar los condonados — esos no son plata real) — a pedido del
+      // usuario, para "Saldo final" (ver CerrarCaja.tsx) y para "Total
+      // esperado" en Cuadratura: ya no resta gastos, mezcla todos los
+      // medios de pago y SÍ suma los abonos de los cuatro tipos de
+      // pendiente por igual (ver totalCobros* en calcularResumenSesion,
+      // ya excluyen lo condonado).
+      totalAbonosPendientes:
+        acc.totalAbonosPendientes +
         (dia.cobrosCreditoPorMedio.efectivo ?? 0) +
         (dia.cobrosCreditoPorMedio.tarjeta ?? 0) +
-        (dia.cobrosCreditoPorMedio.transferencia ?? 0),
+        (dia.cobrosCreditoPorMedio.transferencia ?? 0) +
+        dia.totalCobrosTransferencia +
+        dia.totalCobrosPedidoWeb +
+        dia.totalCobrosMayorista,
       efectivoEsperado: acc.efectivoEsperado + dia.efectivoEsperado,
       efectivoContado: acc.efectivoContado + (dia.sesion.efectivoContado ?? 0),
     }),
@@ -501,7 +514,7 @@ cajaRouter.get("/cuadratura", async (req, res) => {
       totalAjustesTarjeta: 0,
       totalGastos: 0,
       totalGastosEfectivo: 0,
-      totalAbonosCredito: 0,
+      totalAbonosPendientes: 0,
       efectivoEsperado: 0,
       efectivoContado: 0,
     }
@@ -1719,6 +1732,16 @@ const agregarPagoSchema = z
     // antes del tope/redondeo aplicado a "monto" — para poder mostrar en el
     // vale con cuánto pagó y el vuelto correspondiente.
     montoEntregado: z.number().positive().optional(),
+    // Solo aplica cuando medio = "transferencia" — a pedido del usuario,
+    // una transferencia queda confirmada (cobrada) de inmediato por
+    // defecto, igual que antes de que existiera este campo: el cajero ya
+    // vio la plata entrar a la cuenta al momento de la venta, así que
+    // cuenta como plata real en "Total esperado" sin ningún paso aparte.
+    // Mandar true solo cuando todavía no se verificó (ej. el cliente dice
+    // que ya transfirió pero no se ha revisado la app del banco): queda
+    // pendiente hasta confirmarse después en "Créditos pendientes", igual
+    // que un crédito simple, un pedido web o una venta mayorista.
+    transferenciaPendiente: z.boolean().optional(),
   })
   .refine((data) => (data.medio !== "credito" && data.medio !== "transferencia") || !!data.clienteId, {
     message: "Falta seleccionar el cliente",
@@ -1731,7 +1754,7 @@ cajaRouter.post("/ventas/:id/pagos", async (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.issues[0].message });
   }
-  const { medio, monto, clienteId, montoEntregado } = parsed.data;
+  const { medio, monto, clienteId, montoEntregado, transferenciaPendiente } = parsed.data;
 
   const venta = await prisma.venta.findUnique({ where: { id: ventaId } });
   if (!venta) return res.status(404).json({ error: "Venta no encontrada" });
@@ -1764,6 +1787,12 @@ cajaRouter.post("/ventas/:id/pagos", async (req, res) => {
     if (!cliente) return res.status(400).json({ error: "El cliente seleccionado no existe" });
   }
 
+  // Transferencia: confirmada (cobrada) de inmediato salvo que se marque
+  // explícitamente "pendiente de confirmar" (ver agregarPagoSchema arriba y
+  // el checkbox en Punto de Venta). Crédito/pedido web/mayorista siguen
+  // naciendo siempre pendientes (cobrado=false), como antes.
+  const transferenciaConfirmadaAlInstante = medio === "transferencia" && !transferenciaPendiente;
+
   await prisma.pagoVenta.create({
     data: {
       ventaId,
@@ -1775,6 +1804,10 @@ cajaRouter.post("/ventas/:id/pagos", async (req, res) => {
       // existiendo con el mismo nombre después.
       clienteNombre: cliente?.nombre ?? null,
       montoEntregado: medio === "efectivo" ? montoEntregado ?? null : null,
+      cobrado: transferenciaConfirmadaAlInstante,
+      medioCobro: transferenciaConfirmadaAlInstante ? "transferencia" : null,
+      sesionCajaCobroId: transferenciaConfirmadaAlInstante ? venta.sesionCajaId : null,
+      fechaCobro: transferenciaConfirmadaAlInstante ? new Date() : null,
     },
   });
 
