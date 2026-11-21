@@ -957,9 +957,11 @@ export interface Cuadratura {
     ventasPorMedio: Record<string, number>;
     totalGastos: number;
     totalGastosEfectivo: number;
-    // Abonos recibidos de verdad (créditos cobrados, cualquier medio, sin
-    // contar condonados) — para "Saldo final" (ver CerrarCaja.tsx).
-    totalAbonosCredito: number;
+    // Abonos recibidos de verdad (crédito, transferencia, pedido web y
+    // mayorista pendientes que se cobraron, cualquier medio, sin contar
+    // condonados) — para "Saldo final" (ver CerrarCaja.tsx) y "Total
+    // esperado" en Cuadratura.
+    totalAbonosPendientes: number;
     totalRetiros: number;
     totalRetiroBancario: number;
     totalRetirosReales: number;
@@ -1773,7 +1775,15 @@ export const api = {
     ) => delConBody<Venta>(`/api/caja/ventas/${ventaId}/items/${itemId}`, data),
     agregarPago: (
       ventaId: number,
-      data: { medio: MedioPago; monto: number; clienteId?: number; montoEntregado?: number }
+      data: {
+        medio: MedioPago;
+        monto: number;
+        clienteId?: number;
+        montoEntregado?: number;
+        // Solo aplica con medio "transferencia" — ver checkbox en
+        // PuntoDeVenta.tsx y el comentario en agregarPagoSchema (server).
+        transferenciaPendiente?: boolean;
+      }
     ) => post<Venta>(`/api/caja/ventas/${ventaId}/pagos`, data),
     quitarPago: (ventaId: number, pagoId: number) =>
       del<Venta>(`/api/caja/ventas/${ventaId}/pagos/${pagoId}`),
