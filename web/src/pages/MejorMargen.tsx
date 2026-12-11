@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api, calcularMargen, calcularMargenReal, formatoCLP, type Categoria, type ProductoConCosto } from "../api";
 import SelectorCategoria from "../components/SelectorCategoria";
 import ModalAlerta from "../components/ModalAlerta";
+import { INTERVALO_REFRESCO_PRECIOS_MS } from "../lib/polling";
 
 interface FilaMargen extends ProductoConCosto {
   recargo: number;
@@ -50,6 +51,23 @@ export default function MejorMargen() {
       })
       .catch((e) => setError(e.message))
       .finally(() => setCargando(false));
+  }, [categoriaId]);
+
+  // Refresco automático en silencio — a pedido del usuario, para ver al
+  // tiro un cambio de precio o de costo de referencia hecho en otro
+  // computador, sin recargar la pantalla a mano. Sin "Cargando..." ni
+  // errores de pantalla completa.
+  useEffect(() => {
+    const id = setInterval(() => {
+      api.productos
+        .margenes({ categoriaId: categoriaId || undefined })
+        .then(({ total, conCosto }) => {
+          setProductos(conCosto);
+          setTotalProductos(total);
+        })
+        .catch(() => {});
+    }, INTERVALO_REFRESCO_PRECIOS_MS);
+    return () => clearInterval(id);
   }, [categoriaId]);
 
   const filasBase: FilaMargen[] = productos.map((p) => ({
