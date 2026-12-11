@@ -4,7 +4,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db";
 import { hashClave, verificarClaveConLimite } from "../lib/clave";
-import { decodificarCodigoBalanza } from "../lib/codigoBarras";
+import { extraerPluDeCodigoBalanza, decodificarCantidadBalanza } from "../lib/codigoBarras";
 import { calcularProximoPlu } from "../lib/proximoPlu";
 import { sincronizarCatalogoConWeb } from "../lib/syncWeb";
 import { rangoFechasDesdeTexto } from "./reportes";
@@ -1548,7 +1548,9 @@ cajaRouter.post("/ventas/:id/items", async (req, res) => {
 // --- Agregar ítem escaneando un código de barras ---
 // Prueba dos formatos: el EAN normal de fábrica (campo codigoBarras, solo en
 // productos Flag Balanza = Normal), o el código que imprime la balanza para
-// productos Pesable (PLU + peso embebido, ver server/lib/codigoBarras.ts).
+// productos Pesable/Importe (PLU + un valor embebido — peso o monto según
+// el flag del producto, ver decodificarCantidadBalanza en
+// server/lib/codigoBarras.ts).
 
 const escanearCodigoSchema = z.object({
   codigo: z.string().trim().min(1, "Falta el código escaneado"),
@@ -1566,10 +1568,18 @@ cajaRouter.post("/ventas/:id/items/escanear", async (req, res) => {
   let cantidad = 1;
 
   if (!producto) {
-    const decodificado = decodificarCodigoBalanza(codigo);
-    if (decodificado) {
-      producto = await prisma.producto.findUnique({ where: { plu: decodificado.plu } });
-      cantidad = decodificado.pesoKg;
+    const plu = extraerPluDeCodigoBalanza(codigo);
+    if (plu) {
+      const candidato = await prisma.producto.findUnique({ where: { plu } });
+      // Qué significa el valor embebido en el código (peso o monto) depende
+      // del flag del producto encontrado — ver decodificarCantidadBalanza.
+      // Si el flag no es Pesable ni Importe, queda null y no se usa este
+      // candidato (mismo comportamiento que si no se hubiera encontrado).
+      const cantidadDecodificada = candidato ? decodificarCantidadBalanza(codigo, candidato.flagBalanza) : null;
+      if (candidato && cantidadDecodificada != null) {
+        producto = candidato;
+        cantidad = cantidadDecodificada;
+      }
     }
   }
 
