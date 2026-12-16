@@ -12,6 +12,7 @@ import {
 import SelectorCategoria from "../components/SelectorCategoria";
 import { manejarEnterComoTab } from "../hooks/useEnterNavigation";
 import { mostrarToast } from "../lib/toast";
+import { INTERVALO_REFRESCO_PRECIOS_MS } from "../lib/polling";
 import ModalAlerta from "../components/ModalAlerta";
 
 export default function Productos() {
@@ -216,6 +217,22 @@ export default function Productos() {
         .finally(() => setCargando(false));
     }, 250);
     return () => clearTimeout(timeout);
+  }, [buscar, categoriaId, mostrarEliminados]);
+
+  // Refresco automático en silencio — a pedido del usuario, para ver al
+  // tiro un cambio de precio o de costo de referencia hecho en otro
+  // computador, sin recargar la pantalla a mano. Sin "Cargando..." ni
+  // errores de pantalla completa (si un refresco de fondo falla, se
+  // reintenta solo en el siguiente ciclo) — no debe interrumpir a quien
+  // está filtrando, seleccionando varios o importando un CSV.
+  useEffect(() => {
+    const id = setInterval(() => {
+      api.productos
+        .listarConCosto({ buscar: buscar || undefined, categoriaId: categoriaId || undefined, incluirInactivos: mostrarEliminados })
+        .then(setProductos)
+        .catch(() => {});
+    }, INTERVALO_REFRESCO_PRECIOS_MS);
+    return () => clearInterval(id);
   }, [buscar, categoriaId, mostrarEliminados]);
 
   return (

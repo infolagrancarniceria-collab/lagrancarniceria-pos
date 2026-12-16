@@ -12,6 +12,7 @@ import {
 import ModalAlerta from "../components/ModalAlerta";
 import SelectorCategoria from "../components/SelectorCategoria";
 import { imprimirControlPrecios } from "../lib/imprimir";
+import { INTERVALO_REFRESCO_PRECIOS_MS } from "../lib/polling";
 
 // Factor de IVA (19%) — mismo usado en calcularMargen/calcularMargenReal:
 // el precio de venta ya incluye IVA, el costo no (el proveedor lo factura
@@ -57,6 +58,22 @@ export default function ControlPrecios() {
       .listarConCosto({ categoriaId: categoriaId || undefined })
       .then(setProductos)
       .catch((e) => setError(e.message));
+  }, [categoriaId]);
+
+  // Refresco automático en silencio — a pedido del usuario, para ver al
+  // tiro un cambio de precio o de costo de referencia hecho en otro
+  // computador/pestaña, sin recargar la pantalla a mano. Sin
+  // "Cargando..." ni errores de pantalla completa: si un refresco de
+  // fondo falla, se reintenta solo en el siguiente ciclo.
+  useEffect(() => {
+    const id = setInterval(() => {
+      api.productos
+        .listarConCosto({ categoriaId: categoriaId || undefined })
+        .then(setProductos)
+        .catch(() => {});
+      api.historial.listar().then(setHistorial).catch(() => {});
+    }, INTERVALO_REFRESCO_PRECIOS_MS);
+    return () => clearInterval(id);
   }, [categoriaId]);
 
   const categoriaElegida = categoriaId ? categorias.find((c) => c.id === categoriaId) ?? null : null;
