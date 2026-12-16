@@ -20,6 +20,7 @@ import { EtiquetaCamara } from "../components/EtiquetaCamara";
 import { imprimirEtiquetaCamara, imprimirEtiquetasLoteCamara } from "../lib/imprimir";
 import { mostrarToast } from "../lib/toast";
 import ModalAlerta from "../components/ModalAlerta";
+import ModalConfirmarClave from "../components/ModalConfirmarClave";
 import ParMargen from "../components/ParMargen";
 
 // Pantalla única de ingreso de mercadería — a pedido del usuario, para no
@@ -45,6 +46,14 @@ type Modo = "kilo" | "unidad";
 
 // --- Modo "Por kilo" (carne fresca → cámara) ---
 
+// Si ya se decidió algo sobre el precio de venta de esta línea antes de
+// registrar la factura — a pedido del usuario, para que actualizar (o
+// decidir mantener) el precio no quede como un paso opcional fácil de
+// saltarse: "Registrar factura" se bloquea mientras quede alguna línea
+// "pendiente" (ver guardar()). "mantener" y "actualizado" son ambas
+// decisiones válidas, ya revisadas por una persona.
+type DecisionPrecio = "pendiente" | "mantener" | "actualizado";
+
 interface LineaKilo {
   id: number;
   familia: FamiliaCamara;
@@ -55,6 +64,11 @@ interface LineaKilo {
   info: ProductoConCosto | null;
   precioNuevo: string;
   precioMayorNuevo: string;
+  decisionPrecio: DecisionPrecio;
+  // Corrección del costo de la última compra en cámara (dato histórico, no
+  // de esta factura nueva) — ver mostrarCorregirCostoKilo/confirmarCorreccionCostoKilo.
+  mostrarCorregirCosto: boolean;
+  costoCorregido: string;
   cantidadCajas: string;
   modoPeso: "total" | "individual";
   pesoValor: string;
@@ -73,6 +87,9 @@ function lineaKiloVacia(id: number): LineaKilo {
     info: null,
     precioNuevo: "",
     precioMayorNuevo: "",
+    decisionPrecio: "pendiente",
+    mostrarCorregirCosto: false,
+    costoCorregido: "",
     cantidadCajas: "1",
     modoPeso: "individual",
     pesoValor: "",
@@ -88,6 +105,13 @@ interface LineaUnidad {
   producto: Producto | null;
   buscarProducto: string;
   resultados: Producto[];
+  info: ProductoConCosto | null;
+  precioNuevo: string;
+  decisionPrecio: DecisionPrecio;
+  // Corrección del costo de la última compra registrada (dato histórico,
+  // no de esta factura nueva) — ver mostrarCorregirCostoUnidad/confirmarCorreccionCostoUnidad.
+  mostrarCorregirCosto: boolean;
+  costoCorregido: string;
   cantidad: string;
   costoUnitario: string;
   aplicaIvaCarne: boolean;
@@ -100,6 +124,11 @@ function lineaUnidadVacia(id: number): LineaUnidad {
     producto: null,
     buscarProducto: "",
     resultados: [],
+    info: null,
+    precioNuevo: "",
+    decisionPrecio: "pendiente",
+    mostrarCorregirCosto: false,
+    costoCorregido: "",
     cantidad: "",
     costoUnitario: "",
     aplicaIvaCarne: false,
@@ -144,7 +173,10 @@ type LineaKiloBorrador = Pick<
   LineaKilo,
   "id" | "familia" | "procedencia" | "producto" | "cantidadCajas" | "modoPeso" | "pesoValor" | "costoNetoKg" | "aplicaIvaCarne" | "precioNuevo" | "precioMayorNuevo"
 >;
-type LineaUnidadBorrador = Pick<LineaUnidad, "id" | "producto" | "cantidad" | "costoUnitario" | "aplicaIvaCarne" | "umbralStockBajo">;
+type LineaUnidadBorrador = Pick<
+  LineaUnidad,
+  "id" | "producto" | "cantidad" | "costoUnitario" | "aplicaIvaCarne" | "umbralStockBajo" | "precioNuevo"
+>;
 
 interface Borrador {
   modosActivos: Modo[];
@@ -201,11 +233,31 @@ export default function IngresoMercaderia() {
   const navigate = useNavigate();
 
   const borrador = useMemo(() => cargarBorrador(), []);
+  // decisionPrecio siempre vuelve a "pendiente" al restaurar un borrador —
+  // aunque ya se hubiera decidido algo antes de salir a mitad de camino, si
+  // pasó tiempo (ej. se volvió otro día) es más seguro volver a pedir que
+  // alguien lo revise, en vez de confiar en una decisión vieja.
   const lineasKiloIniciales: LineaKilo[] = borrador
-    ? borrador.lineasKilo.map((l) => ({ ...l, buscarProducto: "", resultados: [], info: null }))
+    ? borrador.lineasKilo.map((l) => ({
+        ...l,
+        buscarProducto: "",
+        resultados: [],
+        info: null,
+        decisionPrecio: "pendiente" as const,
+        mostrarCorregirCosto: false,
+        costoCorregido: "",
+      }))
     : [lineaKiloVacia(1)];
   const lineasUnidadIniciales: LineaUnidad[] = borrador
-    ? borrador.lineasUnidad.map((l) => ({ ...l, buscarProducto: "", resultados: [] }))
+    ? borrador.lineasUnidad.map((l) => ({
+        ...l,
+        buscarProducto: "",
+        resultados: [],
+        info: null,
+        decisionPrecio: "pendiente" as const,
+        mostrarCorregirCosto: false,
+        costoCorregido: "",
+      }))
     : [lineaUnidadVacia(1)];
 
   const [modosActivos, setModosActivos] = useState<Set<Modo>>(new Set(borrador?.modosActivos ?? ["kilo"]));
@@ -247,6 +299,17 @@ export default function IngresoMercaderia() {
   } | null>(null);
   const [duplicadoConfirmado, setDuplicadoConfirmado] = useState(false);
 
+  // Corrección del costo de una compra ya registrada (historial, no la
+  // factura nueva que se está cargando) — a pedido del usuario, para poder
+  // arreglar un costo mal tipeado sin tener que ir a otra pantalla. Pide
+  // motivo + clave de supervisor (ver ModalConfirmarClave) antes de aplicar
+  // el cambio; queda null mientras no hay ninguna corrección en curso.
+  const [corrigiendoCosto, setCorrigiendoCosto] = useState<
+    | { tipo: "kilo"; lineaId: number; loteId: number; costoAnterior: number; costoNuevo: number }
+    | { tipo: "unidad"; lineaId: number; movimientoId: number; costoAnterior: number; costoNuevo: number }
+    | null
+  >(null);
+
   useEffect(() => {
     api.proveedores.listar().then(setProveedores).catch((e) => setError(e.message));
     api.categorias.listar().then(setCategorias).catch((e) => setError(e.message));
@@ -254,8 +317,10 @@ export default function IngresoMercaderia() {
 
   const categoriasPorId = useMemo(() => new Map(categorias.map((c) => [c.id, c])), [categorias]);
 
-  // Re-pide el "info" (precio/margen/último costo) de cada línea de kilo
-  // restaurada del borrador que ya tenía un producto elegido.
+  // Re-pide el "info" (precio/margen/último costo) de cada línea restaurada
+  // del borrador que ya tenía un producto elegido — tanto de kilo como de
+  // unidad, para poder mostrar de nuevo el precio sugerido al revisar el
+  // precio de venta (ver decisionPrecio).
   useEffect(() => {
     if (!borrador) return;
     for (const l of lineasKiloIniciales) {
@@ -263,6 +328,14 @@ export default function IngresoMercaderia() {
         api.productos
           .obtener(l.producto.id)
           .then((info) => actualizarLineaKilo(l.id, { info }))
+          .catch((e) => setError(e.message));
+      }
+    }
+    for (const l of lineasUnidadIniciales) {
+      if (l.producto && !l.info) {
+        api.productos
+          .obtener(l.producto.id)
+          .then((info) => actualizarLineaUnidad(l.id, { info }))
           .catch((e) => setError(e.message));
       }
     }
@@ -312,6 +385,7 @@ export default function IngresoMercaderia() {
         costoUnitario: l.costoUnitario,
         aplicaIvaCarne: l.aplicaIvaCarne,
         umbralStockBajo: l.umbralStockBajo,
+        precioNuevo: l.precioNuevo,
       })),
     });
   }, [modosActivos, proveedorSeleccionado, numeroFactura, fecha, lineasKilo, lineasUnidad]);
@@ -400,11 +474,21 @@ export default function IngresoMercaderia() {
       buscarProducto: "",
       resultados: [],
       aplicaIvaCarne: producto.aplicaIvaCarne,
+      decisionPrecio: "pendiente",
     });
     api.productos
       .obtener(producto.id)
       .then((info) => actualizarLineaKilo(id, { info }))
       .catch((e) => setError(e.message));
+  }
+
+  // A pedido del usuario: el precio de venta ya no queda "como estaba" en
+  // silencio — alguien tiene que decidir a propósito, por cada línea con un
+  // producto elegido, entre actualizarlo o dejarlo igual (ver
+  // decisionPrecio y el bloqueo en guardar()). Mantener NO es lo mismo que
+  // ignorar: queda marcado como una decisión tomada, no como "sin revisar".
+  function mantenerPrecioActualKilo(id: number) {
+    actualizarLineaKilo(id, { decisionPrecio: "mantener", precioNuevo: "", precioMayorNuevo: "" });
   }
 
   async function cambiarPrecios(linea: LineaKilo) {
@@ -426,7 +510,7 @@ export default function IngresoMercaderia() {
         const actualizado = await api.productos.cambiarPrecioMayor(info.id, nuevoMayor);
         info = { ...info, precioMayor: actualizado.precioMayor };
       }
-      actualizarLineaKilo(linea.id, { info, precioNuevo: "", precioMayorNuevo: "" });
+      actualizarLineaKilo(linea.id, { info, precioNuevo: "", precioMayorNuevo: "", decisionPrecio: "actualizado" });
       mostrarToast("Precio actualizado", info.descripcion);
     } catch (e) {
       setError((e as Error).message);
@@ -457,7 +541,7 @@ export default function IngresoMercaderia() {
   }
 
   function buscarProductoLineaUnidad(id: number, texto: string) {
-    actualizarLineaUnidad(id, { buscarProducto: texto, producto: null });
+    actualizarLineaUnidad(id, { buscarProducto: texto, producto: null, info: null });
     if (!texto.trim()) {
       actualizarLineaUnidad(id, { resultados: [] });
       return;
@@ -468,6 +552,118 @@ export default function IngresoMercaderia() {
         actualizarLineaUnidad(id, { resultados: resultados.filter((p) => calificaParaUnidad(p, categoriasPorId)) })
       )
       .catch((e) => setError(e.message));
+  }
+
+  function elegirProductoUnidad(id: number, producto: Producto) {
+    actualizarLineaUnidad(id, {
+      producto,
+      buscarProducto: "",
+      resultados: [],
+      aplicaIvaCarne: producto.aplicaIvaCarne,
+      umbralStockBajo: producto.umbralStockBajo != null ? String(producto.umbralStockBajo) : "",
+      decisionPrecio: "pendiente",
+    });
+    api.productos
+      .obtener(producto.id)
+      .then((info) => actualizarLineaUnidad(id, { info }))
+      .catch((e) => setError(e.message));
+  }
+
+  // Mismo criterio que mantenerPrecioActualKilo — ver su comentario.
+  function mantenerPrecioActualUnidad(id: number) {
+    actualizarLineaUnidad(id, { decisionPrecio: "mantener", precioNuevo: "" });
+  }
+
+  async function cambiarPrecioUnidad(linea: LineaUnidad) {
+    if (!linea.info || !linea.precioNuevo) return;
+    const nuevoVenta = Number(linea.precioNuevo);
+    try {
+      const actualizado = await api.precios.cambiarIndividual({
+        productoId: linea.info.id,
+        precioNuevo: nuevoVenta,
+        usuarioId: usuario!.id,
+      });
+      actualizarLineaUnidad(linea.id, {
+        info: { ...linea.info, precio: actualizado.precio },
+        producto: linea.producto ? { ...linea.producto, precio: actualizado.precio } : linea.producto,
+        precioNuevo: "",
+        decisionPrecio: "actualizado",
+      });
+      mostrarToast("Precio actualizado", actualizado.descripcion);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  // --- Corrección del costo de una compra ya registrada (historial) ---
+  // A pedido del usuario: ver el último costo de compra con su fecha y N°
+  // de factura no bastaba si venía mal — acá se puede corregir sin salir de
+  // esta pantalla. Pide motivo + clave de supervisor (ver
+  // confirmarCorreccionCosto más abajo, que llama al endpoint real según el
+  // modo). No toca nada de la factura nueva que se está cargando.
+
+  function abrirCorregirCostoKilo(linea: LineaKilo) {
+    const costo = Number(linea.costoCorregido);
+    if (!linea.info?.ultimoCostoCamaraLoteId || !costo || costo <= 0) return;
+    setCorrigiendoCosto({
+      tipo: "kilo",
+      lineaId: linea.id,
+      loteId: linea.info.ultimoCostoCamaraLoteId,
+      costoAnterior: linea.info.ultimoCostoCamaraKg!,
+      costoNuevo: costo,
+    });
+  }
+
+  function abrirCorregirCostoUnidad(linea: LineaUnidad) {
+    const costo = Number(linea.costoCorregido);
+    if (!linea.info?.ultimoCostoMovimientoId || !costo || costo <= 0) return;
+    setCorrigiendoCosto({
+      tipo: "unidad",
+      lineaId: linea.id,
+      movimientoId: linea.info.ultimoCostoMovimientoId,
+      costoAnterior: linea.info.ultimoCosto!,
+      costoNuevo: costo,
+    });
+  }
+
+  async function confirmarCorreccionCosto(usuarioId: number, clave: string, motivo?: string) {
+    if (!corrigiendoCosto) return;
+    if (corrigiendoCosto.tipo === "kilo") {
+      const lote = await api.camara.obtenerLote(corrigiendoCosto.loteId);
+      await api.camara.corregirLote(corrigiendoCosto.loteId, {
+        productoId: lote.productoId,
+        familia: lote.familiaNombre as FamiliaCamara,
+        procedencia: (lote.procedencia as ProcedenciaCamara) ?? undefined,
+        pesoTotalKg: lote.pesoTotalKg,
+        costoNetoKg: corrigiendoCosto.costoNuevo,
+        usuarioId,
+        motivo: motivo ?? "",
+        clave,
+      });
+      setLineasKilo((actual) =>
+        actual.map((l) =>
+          l.id === corrigiendoCosto.lineaId && l.info
+            ? { ...l, info: { ...l.info, ultimoCostoCamaraKg: corrigiendoCosto.costoNuevo }, mostrarCorregirCosto: false, costoCorregido: "" }
+            : l
+        )
+      );
+    } else {
+      await api.inventario.corregirCosto(corrigiendoCosto.movimientoId, {
+        costoNuevo: corrigiendoCosto.costoNuevo,
+        usuarioId,
+        motivo: motivo ?? "",
+        clave,
+      });
+      setLineasUnidad((actual) =>
+        actual.map((l) =>
+          l.id === corrigiendoCosto.lineaId && l.info
+            ? { ...l, info: { ...l.info, ultimoCosto: corrigiendoCosto.costoNuevo }, mostrarCorregirCosto: false, costoCorregido: "" }
+            : l
+        )
+      );
+    }
+    mostrarToast("Costo corregido", `De ${formatoCLP(corrigiendoCosto.costoAnterior)} a ${formatoCLP(corrigiendoCosto.costoNuevo)}.`);
+    setCorrigiendoCosto(null);
   }
 
   function agregarLineaUnidad() {
@@ -613,6 +809,21 @@ export default function IngresoMercaderia() {
       }
     }
 
+    // A pedido del usuario: el precio de venta ya no puede quedar "como
+    // estaba" en silencio — cada línea con un producto elegido necesita una
+    // decisión tomada a propósito (actualizarlo o mantenerlo igual, ver
+    // decisionPrecio) antes de poder registrar la factura.
+    const sinDecisionPrecio = [...lineasKiloValidas, ...lineasUnidadValidas].filter(
+      (l) => l.decisionPrecio === "pendiente"
+    );
+    if (sinDecisionPrecio.length > 0) {
+      setError(
+        `Falta revisar el precio de venta de: ${sinDecisionPrecio.map((l) => l.producto!.descripcion).join(", ")}. ` +
+          `Marca "Mantener precio actual" o actualízalo antes de registrar la factura.`
+      );
+      return;
+    }
+
     const partes: string[] = [];
     if (lineasKiloValidas.length > 0) partes.push(`${lineasKiloValidas.length} línea(s) por kilo`);
     if (lineasUnidadValidas.length > 0) partes.push(`${lineasUnidadValidas.length} línea(s) por unidad`);
@@ -746,6 +957,15 @@ export default function IngresoMercaderia() {
         (entra directo a inventario) se pueden mezclar en la misma factura y se registran juntos con un solo clic.
       </p>
       {error && <ModalAlerta mensaje={error} onCerrar={() => setError(null)} />}
+      {corrigiendoCosto && (
+        <ModalConfirmarClave
+          titulo="Corregir costo de compra"
+          descripcion={`De ${formatoCLP(corrigiendoCosto.costoAnterior)} a ${formatoCLP(corrigiendoCosto.costoNuevo)} — no afecta la factura nueva que se está cargando, solo el registro histórico.`}
+          motivoOpciones={["Precio mal tipeado al cargar la factura", "El proveedor corrigió el precio después"]}
+          onConfirmar={confirmarCorreccionCosto}
+          onCancelar={() => setCorrigiendoCosto(null)}
+        />
+      )}
       {borradorRestaurado && (
         <p className="exito">
           Se restauró el borrador que habías dejado sin terminar.{" "}
@@ -960,10 +1180,61 @@ export default function IngresoMercaderia() {
                 </label>
 
                 {l.info && (
-                  <div className="tarjeta-mini">
+                  <div className={`tarjeta-mini${l.decisionPrecio === "pendiente" ? " aviso-advertencia" : ""}`}>
+                    <p>
+                      {l.decisionPrecio === "pendiente" ? (
+                        <strong className="error">⚠ Falta revisar el precio de venta de este producto</strong>
+                      ) : l.decisionPrecio === "mantener" ? (
+                        <strong className="exito">✓ Se revisó — se mantiene el precio de venta actual</strong>
+                      ) : (
+                        <strong className="exito">✓ Precio de venta actualizado</strong>
+                      )}
+                    </p>
                     <p>
                       <strong>PLU:</strong> {l.info.plu} · <strong>Última compra en cámara:</strong>{" "}
-                      {l.info.ultimoCostoCamaraKg != null ? `${formatoCLP(l.info.ultimoCostoCamaraKg)}/kg` : "sin datos"}
+                      {l.info.ultimoCostoCamaraKg != null ? (
+                        <>
+                          {formatoCLP(l.info.ultimoCostoCamaraKg)}/kg
+                          {l.info.ultimoCostoCamaraFecha && ` — ${new Date(l.info.ultimoCostoCamaraFecha).toLocaleDateString("es-CL")}`}
+                          {l.info.ultimoCostoCamaraNumeroFactura && ` — Factura N° ${l.info.ultimoCostoCamaraNumeroFactura}`}
+                          {l.info.ultimoCostoCamaraProveedor && ` (${l.info.ultimoCostoCamaraProveedor})`}
+                        </>
+                      ) : (
+                        "sin datos"
+                      )}{" "}
+                      {l.info.ultimoCostoCamaraLoteId != null &&
+                        (l.mostrarCorregirCosto ? (
+                          <span className="fila-inline">
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              className="input-chico"
+                              placeholder="Costo correcto"
+                              value={l.costoCorregido}
+                              onChange={(e) => actualizarLineaKilo(l.id, { costoCorregido: e.target.value })}
+                            />
+                            <button type="button" className="boton-chico" onClick={() => abrirCorregirCostoKilo(l)}>
+                              Confirmar
+                            </button>
+                            <button
+                              type="button"
+                              className="boton-chico"
+                              onClick={() => actualizarLineaKilo(l.id, { mostrarCorregirCosto: false, costoCorregido: "" })}
+                            >
+                              Cancelar
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="boton-chico"
+                            title="Corregir el costo de esa última compra (no afecta esta factura nueva)"
+                            onClick={() => actualizarLineaKilo(l.id, { mostrarCorregirCosto: true })}
+                          >
+                            ✏️ Corregir
+                          </button>
+                        ))}
                     </p>
                     <p>
                       <strong>Precio venta:</strong> {formatoCLP(l.info.precio)} · <strong>Precio venta mayor:</strong>{" "}
@@ -1023,6 +1294,9 @@ export default function IngresoMercaderia() {
                       <button type="button" onClick={() => cambiarPrecios(l)}>
                         Actualizar precio(s)
                       </button>
+                      <button type="button" className="boton-chico" onClick={() => mantenerPrecioActualKilo(l.id)}>
+                        Mantener precio actual
+                      </button>
                     </div>
                   </div>
                 )}
@@ -1053,7 +1327,14 @@ export default function IngresoMercaderia() {
 
                 <label>
                   Valor neto por kilo
-                  <input type="number" min="0.01" step="0.01" value={l.costoNetoKg} onChange={(e) => actualizarLineaKilo(l.id, { costoNetoKg: e.target.value })} placeholder="ej. 6500" />
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={l.costoNetoKg}
+                    onChange={(e) => actualizarLineaKilo(l.id, { costoNetoKg: e.target.value, decisionPrecio: "pendiente" })}
+                    placeholder="ej. 6500"
+                  />
                 </label>
 
                 <label className="fila-inline">
@@ -1111,15 +1392,7 @@ export default function IngresoMercaderia() {
                                   key={p.id}
                                   type="button"
                                   className="resultado-item"
-                                  onClick={() =>
-                                    actualizarLineaUnidad(l.id, {
-                                      producto: p,
-                                      buscarProducto: "",
-                                      resultados: [],
-                                      aplicaIvaCarne: p.aplicaIvaCarne,
-                                      umbralStockBajo: p.umbralStockBajo != null ? String(p.umbralStockBajo) : "",
-                                    })
-                                  }
+                                  onClick={() => elegirProductoUnidad(l.id, p)}
                                 >
                                   {p.plu} — {p.descripcion}
                                 </button>
@@ -1127,13 +1400,116 @@ export default function IngresoMercaderia() {
                             </div>
                           )}
                         </div>
-                        {l.producto && <p className="ayuda">Precio de venta: {formatoCLP(l.producto.precio)}</p>}
+                        {l.producto && l.info && (() => {
+                          const costoConHistorial = l.info!.ultimoCosto;
+                          const costoEscrito = Number(l.costoUnitario) || null;
+                          const margenActual = costoConHistorial != null ? calcularMargen(l.info!.precio, costoConHistorial) : null;
+                          const precioSugerido =
+                            costoEscrito != null && margenActual != null
+                              ? Math.max(1, Math.round(costoEscrito * (1 + margenActual / 100) * 1.19))
+                              : null;
+                          return (
+                            <div className={`tarjeta-mini${l.decisionPrecio === "pendiente" ? " aviso-advertencia" : ""}`}>
+                              <p style={{ margin: 0 }}>
+                                {l.decisionPrecio === "pendiente" ? (
+                                  <strong className="error">⚠ Falta revisar el precio de venta</strong>
+                                ) : l.decisionPrecio === "mantener" ? (
+                                  <strong className="exito">✓ Se mantiene el precio actual</strong>
+                                ) : (
+                                  <strong className="exito">✓ Precio actualizado</strong>
+                                )}
+                              </p>
+                              <p className="ayuda" style={{ margin: "2px 0" }}>
+                                Precio venta: {formatoCLP(l.info.precio)}
+                                {costoConHistorial != null && (
+                                  <>
+                                    {" · Última compra: "}
+                                    {formatoCLP(costoConHistorial)}
+                                    {l.info.ultimoCostoFecha && ` — ${new Date(l.info.ultimoCostoFecha).toLocaleDateString("es-CL")}`}
+                                    {l.info.ultimoCostoNumeroFactura && ` — Factura N° ${l.info.ultimoCostoNumeroFactura}`}
+                                    {l.info.ultimoCostoProveedor && ` (${l.info.ultimoCostoProveedor})`}
+                                  </>
+                                )}
+                              </p>
+                              {l.info.ultimoCostoMovimientoId != null && (
+                                <p style={{ margin: "2px 0" }}>
+                                  {l.mostrarCorregirCosto ? (
+                                    <span className="fila-inline">
+                                      <input
+                                        type="number"
+                                        min="0.01"
+                                        step="0.01"
+                                        className="input-chico"
+                                        placeholder="Costo correcto"
+                                        value={l.costoCorregido}
+                                        onChange={(e) => actualizarLineaUnidad(l.id, { costoCorregido: e.target.value })}
+                                      />
+                                      <button type="button" className="boton-chico" onClick={() => abrirCorregirCostoUnidad(l)}>
+                                        Confirmar
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="boton-chico"
+                                        onClick={() => actualizarLineaUnidad(l.id, { mostrarCorregirCosto: false, costoCorregido: "" })}
+                                      >
+                                        Cancelar
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="boton-chico"
+                                      title="Corregir el costo de esa última compra (no afecta esta factura nueva)"
+                                      onClick={() => actualizarLineaUnidad(l.id, { mostrarCorregirCosto: true })}
+                                    >
+                                      ✏️ Corregir costo de compra
+                                    </button>
+                                  )}
+                                </p>
+                              )}
+                              {precioSugerido != null && (
+                                <p className="ayuda" style={{ margin: "2px 0" }}>
+                                  Sugerido: <strong>{formatoCLP(precioSugerido)}</strong>{" "}
+                                  <button
+                                    type="button"
+                                    className="boton-chico"
+                                    onClick={() => actualizarLineaUnidad(l.id, { precioNuevo: String(precioSugerido) })}
+                                  >
+                                    Usar
+                                  </button>
+                                </p>
+                              )}
+                              <div className="fila-inline">
+                                <input
+                                  type="number"
+                                  min="1"
+                                  className="input-chico"
+                                  placeholder="Nuevo precio"
+                                  value={l.precioNuevo}
+                                  onChange={(e) => actualizarLineaUnidad(l.id, { precioNuevo: e.target.value })}
+                                />
+                                <button type="button" className="boton-chico" onClick={() => cambiarPrecioUnidad(l)}>
+                                  Actualizar
+                                </button>
+                                <button type="button" className="boton-chico" onClick={() => mantenerPrecioActualUnidad(l.id)}>
+                                  Mantener
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td>
                         <input type="number" min="0.001" step="0.001" className="input-chico" value={l.cantidad} onChange={(e) => actualizarLineaUnidad(l.id, { cantidad: e.target.value })} />
                       </td>
                       <td>
-                        <input type="number" min="1" className="input-chico" value={l.costoUnitario} onChange={(e) => actualizarLineaUnidad(l.id, { costoUnitario: e.target.value })} />
+                        <input
+                          type="number"
+                          min="1"
+                          className="input-chico"
+                          value={l.costoUnitario}
+                          onChange={(e) => actualizarLineaUnidad(l.id, { costoUnitario: e.target.value, decisionPrecio: "pendiente" })}
+                        />
                       </td>
                       <td>{formatoCLP(subtotalLineaUnidad(l))}</td>
                       <td>

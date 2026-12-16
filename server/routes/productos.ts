@@ -334,20 +334,26 @@ productosRouter.get("/:id", async (req, res) => {
   // Para mostrar el margen (%) al cambiar el precio, y para el aviso de
   // "precio de compra actual / anterior" al registrar una entrada nueva: las
   // 2 compras más recientes de este producto (no hay un campo "costo" fijo
-  // en la ficha — el costo real viene del inventario).
+  // en la ficha — el costo real viene del inventario). Incluye proveedor y
+  // N° de factura — a pedido del usuario, para poder ver (y corregir, ver
+  // PUT /inventario/movimientos/:id/costo) de un vistazo cuándo y en qué
+  // factura se registró ese costo, sin tener que ir a buscarlo en Historial.
   const ultimasCompras = await prisma.movimientoInventario.findMany({
     where: { productoId: producto.id, tipo: "entrada", motivo: "compra", costoUnitario: { not: null } },
     orderBy: { fecha: "desc" },
     take: 2,
+    include: { proveedor: true },
   });
 
   // Igual, pero para el último costo neto/kg registrado en Cámara (lotes),
   // que es un costo aparte del de compras de Inventario — se usa al armar
   // una factura de cámara, para comparar contra la compra anterior de ese
-  // mismo producto en cámara específicamente.
+  // mismo producto en cámara específicamente. También con proveedor/N° de
+  // factura — se corrige desde PUT /camara/lotes/:id, con el lote completo.
   const ultimoLoteCamara = await prisma.loteCamara.findFirst({
     where: { productoId: producto.id },
     orderBy: { fechaIngreso: "desc" },
+    include: { proveedor: true },
   });
 
   const ultimoCosto = ultimasCompras[0]?.costoUnitario ?? null;
@@ -356,10 +362,16 @@ productosRouter.get("/:id", async (req, res) => {
     ...producto,
     ultimoCosto,
     ultimoCostoFecha: ultimasCompras[0]?.fecha ?? null,
+    ultimoCostoMovimientoId: ultimasCompras[0]?.id ?? null,
+    ultimoCostoNumeroFactura: ultimasCompras[0]?.numeroFactura ?? null,
+    ultimoCostoProveedor: ultimasCompras[0]?.proveedor?.nombre ?? null,
     penultimoCosto: ultimasCompras[1]?.costoUnitario ?? null,
     penultimoCostoFecha: ultimasCompras[1]?.fecha ?? null,
     ultimoCostoCamaraKg: ultimoLoteCamara?.costoNetoKg ?? null,
     ultimoCostoCamaraFecha: ultimoLoteCamara?.fechaIngreso ?? null,
+    ultimoCostoCamaraLoteId: ultimoLoteCamara?.id ?? null,
+    ultimoCostoCamaraNumeroFactura: ultimoLoteCamara?.numeroFactura ?? null,
+    ultimoCostoCamaraProveedor: ultimoLoteCamara?.proveedor?.nombre ?? null,
     ...resolverCostoEfectivo({
       facturaCosto: ultimoCosto,
       facturaFecha: ultimasCompras[0]?.fecha ?? null,
