@@ -13,6 +13,22 @@ async function validarUsuario(usuarioId: number) {
   return usuario;
 }
 
+// Mismo criterio que camara.ts (ver su propia copia de este helper): límite
+// de intentos fallidos por IP antes de bloquear la clave de supervisor.
+async function verificarClaveSupervisor(
+  req: { ip?: string },
+  clave: string
+): Promise<{ status: number; error: string } | null> {
+  const claveSupervisor = await prisma.claveSupervisor.findFirst();
+  if (!claveSupervisor) return { status: 403, error: "Clave de supervisor incorrecta" };
+  const resultado = verificarClaveConLimite(req.ip ?? "desconocido", clave, claveSupervisor.hashClave);
+  if (resultado.bloqueado) {
+    return { status: 429, error: `Demasiados intentos fallidos — espera ${resultado.segundosRestantes} segundos e intenta de nuevo` };
+  }
+  if (!resultado.valida) return { status: 403, error: "Clave de supervisor incorrecta" };
+  return null;
+}
+
 // --- Stock actual ---
 
 inventarioRouter.get("/stock", async (req, res) => {
@@ -420,4 +436,54 @@ inventarioRouter.get("/movimientos", async (req, res) => {
     take: 500,
   });
   res.json(movimientos);
+});
+
+// --- Corrección del costo de una compra ya registrada ---
+//
+// A pedido del usuario ("llevar un registro más riguroso"): antes, si el
+// costo unitario de una compra por unidad/congelados (ver POST
+// /entrada-factura) quedaba mal tipeado, no había forma de corregirlo sin
+// anular y recrear el movimiento completo — lo que además movería el stock
+// de nuevo. Acá solo se corrige costoUnitario; cantidad/fecha/proveedor/N°
+// de factura quedan igual, porque son lo que de verdad entró ese día. Pide
+// motivo + clave de supervisor y queda auditado en CorreccionCostoInventario
+// — mismo criterio que corregir un lote de cámara (ver PUT
+// /camara/lotes/:id en server/routes/camara.ts).
+const corregirCostoSchema = z.object({
+  costoNuevo: z.number().positive("El costo debe ser mayor a 0"),
+  usuarioId: z.number().int().positive(),
+  motivo: z.string().trim().min(1, "Indica el motivo de la corrección"),
+  clave: z.string().trim().min(1, "Falta la clave de supervisor"),
+});
+
+inventarioRouter.put("/movimientos/:id/costo", async (req, res) => {
+  const parsed = corregirCostoSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0].message });
+  }
+  const { costoNuevo, usuarioId, motivo, clave } = parsed.data;
+
+  const usuario = await validarUsuario(usuarioId);
+  if (!usuario) return res.status(400).json({ error: "Usuario inválido" });
+
+  const errorClave = await verificarClaveSupervisor(req, clave);
+  if (errorClave) return res.status(errorClave.status).json({ error: errorClave.error });
+
+  const movimientoId = Number(req.params.id);
+  const movimiento = await prisma.movimientoInventario.findUnique({ where: { id: movimientoId } });
+  if (!movimiento) return res.status(404).json({ error: "Movimiento no encontrado" });
+  if (movimiento.tipo !== "entrada" || movimiento.motivo !== "compra" || movimiento.costoUnitario == null) {
+    return res.status(400).json({ error: "Solo se puede corregir el costo de una compra registrada" });
+  }
+
+  const costoAnterior = movimiento.costoUnitario;
+  const [, correccion] = await prisma.$transaction([
+    prisma.movimientoInventario.update({ where: { id: movimientoId }, data: { costoUnitario: costoNuevo } }),
+    prisma.correccionCostoInventario.create({
+      data: { movimientoId, costoAnterior, costoNuevo, motivo: motivo.trim(), usuarioId },
+      include: { usuario: true },
+    }),
+  ]);
+
+  res.json(correccion);
 });

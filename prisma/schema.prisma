@@ -59,6 +59,7 @@ model Usuario {
   retirosCajaAutorizados       RetiroCaja[]
   ajustesCuadraturaAutorizados AjusteCuadratura[]
   reiniciosInventarioAutorizados ReinicioInventario[]
+  correccionesCostoInventario CorreccionCostoInventario[]
 
   cajasCamaraCreadas          CajaCamara[]
   lotesCamaraCreados          LoteCamara[]
@@ -423,6 +424,36 @@ model MovimientoInventario {
   businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
 
   fecha DateTime @default(now())
+
+  // Historial de correcciones de costoUnitario (ver CorreccionCostoInventario
+  // y PUT /inventario/movimientos/:id/costo) — solo aplica a movimientos
+  // "compra".
+  correcciones CorreccionCostoInventario[]
+}
+
+// Corrección del costo unitario de una compra ya registrada (modo "Por
+// unidad/congelados" de Ingreso de mercadería) — a pedido del usuario, para
+// llevar un registro más riguroso de cambios de costo sin tener que anular
+// y recrear el movimiento completo (lo que también movería el stock otra
+// vez). Solo cambia costoUnitario en el MovimientoInventario original —
+// cantidad/fecha/proveedor/N° de factura quedan igual, porque son lo que de
+// verdad entró ese día. Mismo criterio de autorización que corregir un lote
+// de cámara (ver CorreccionLoteCamara / PUT /camara/lotes/:id): motivo +
+// clave de supervisor obligatorios.
+model CorreccionCostoInventario {
+  id Int @id @default(autoincrement())
+
+  movimientoId Int
+  movimiento   MovimientoInventario @relation(fields: [movimientoId], references: [id])
+
+  costoAnterior Float
+  costoNuevo    Float
+
+  motivo    String
+  usuarioId Int
+  usuario   Usuario @relation(fields: [usuarioId], references: [id])
+
+  creadoEn DateTime @default(now())
 }
 
 // Clave única compartida entre supervisores (no hay cuentas/contraseñas por

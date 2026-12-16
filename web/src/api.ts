@@ -429,10 +429,18 @@ export interface ProductoConStock extends Producto {
 export interface ProductoConCosto extends Producto {
   ultimoCosto: number | null;
   ultimoCostoFecha: string | null;
+  // Para poder mostrar (y corregir, ver api.inventario.corregirCosto) de
+  // dónde salió ese costo — solo vienen en GET /api/productos/:id.
+  ultimoCostoMovimientoId: number | null;
+  ultimoCostoNumeroFactura: string | null;
+  ultimoCostoProveedor: string | null;
   penultimoCosto: number | null;
   penultimoCostoFecha: string | null;
   ultimoCostoCamaraKg: number | null;
   ultimoCostoCamaraFecha: string | null;
+  ultimoCostoCamaraLoteId: number | null;
+  ultimoCostoCamaraNumeroFactura: string | null;
+  ultimoCostoCamaraProveedor: string | null;
   costoEfectivo: number | null;
   costoEsEstimado: boolean;
   // Solo viene en GET /api/productos/:id (no en el listado) — la receta de
@@ -1634,6 +1642,16 @@ export const api = {
       const query = qs.toString();
       return get<FacturaAgrupada[]>(`/api/inventario/facturas${query ? `?${query}` : ""}`);
     },
+    // Corrige el costo unitario de una compra ya registrada (modo "Por
+    // unidad/congelados") — ver PUT /inventario/movimientos/:id/costo.
+    corregirCosto: (
+      movimientoId: number,
+      data: { costoNuevo: number; usuarioId: number; motivo: string; clave: string }
+    ) =>
+      put<{ id: number; movimientoId: number; costoAnterior: number; costoNuevo: number }>(
+        `/api/inventario/movimientos/${movimientoId}/costo`,
+        data
+      ),
   },
   reportes: {
     inventario: (desde?: string, hasta?: string) => {
