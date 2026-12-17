@@ -169,6 +169,26 @@ model Producto {
   // viven en CorteOpcion.
   familiaCorte String?
 
+  // --- Packs (combos de varios productos a un precio fijo) ---
+  // Un pack ES un Producto más (con su propio PLU, precio, flagBalanza
+  // "NORMAL" — se vende por unidad), para reutilizar toda la
+  // infraestructura ya existente (buscador de Caja, Punto de venta,
+  // sincronización con la web) sin tocarla. "esPack" es solo para
+  // distinguirlo rápido en listados/filtros, sin tener que consultar si
+  // tiene componentes. El pack NUNCA lleva su propio stockActual (queda
+  // en 0, sin usar) — lo que realmente importa es el stock de cada
+  // componente, que se descuenta al vender el pack (ver
+  // server/lib/packs.ts, usado desde el confirmar/anular de Caja).
+  esPack Boolean @default(false)
+
+  // Esta fila es un pack: lista de sus componentes (qué productos lleva y
+  // cuánto de cada uno).
+  componentesPack PackComponente[] @relation("PackComponentes")
+  // Esta fila es un producto normal que aparece como componente de uno o
+  // más packs (ej. para saber "¿este producto se usa en algún pack?" antes
+  // de eliminarlo).
+  usadoEnPacks PackComponente[] @relation("ComponenteDePacks")
+
   // Se actualiza solo con cada movimiento de inventario (entrada/salida);
   // no se edita a mano desde la ficha del producto.
   stockActual     Float  @default(0)
@@ -181,6 +201,26 @@ model Producto {
   cajasCamara       CajaCamara[]
   lotesCamara       LoteCamara[]
   salidasMayoristas SalidaMayorista[]
+}
+
+// Una línea de la "receta" de un pack: cuánto de un producto lleva. La
+// cantidad es en la misma unidad que use ese producto (kg si es
+// Pesable/Importe, unidades si es Normal/Unidad) — no una unidad propia
+// del pack. Único por (pack, componente): no tiene sentido listar el mismo
+// producto dos veces en la misma receta, hay que sumar la cantidad en una
+// sola línea.
+model PackComponente {
+  id Int @id @default(autoincrement())
+
+  packId Int
+  pack   Producto @relation("PackComponentes", fields: [packId], references: [id])
+
+  componenteId Int
+  componente   Producto @relation("ComponenteDePacks", fields: [componenteId], references: [id])
+
+  cantidad Float
+
+  @@unique([packId, componenteId])
 }
 
 model HistorialPrecio {

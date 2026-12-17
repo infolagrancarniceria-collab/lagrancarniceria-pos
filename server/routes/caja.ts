@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { hashClave, verificarClaveConLimite } from "../lib/clave";
 import { decodificarCodigoBalanza } from "../lib/codigoBarras";
+import { expandirCantidadesConPacks } from "../lib/packs";
 import { rangoFechasDesdeTexto } from "./reportes";
 
 export const cajaRouter = Router();
@@ -810,9 +811,14 @@ cajaRouter.post("/ventas/:id/confirmar", async (req, res) => {
     }
   }
 
+  // Si algún ítem es un pack (ver Producto.esPack), lo que realmente se
+  // descuenta es el stock de cada producto que lo compone, no el del pack
+  // en sí (que no lleva stock propio) — ver server/lib/packs.ts.
+  const cantidadStockPorProducto = await expandirCantidadesConPacks(cantidadPorProducto);
+
   await prisma.$transaction([
     prisma.venta.update({ where: { id: ventaId }, data: { estado: "pagada" } }),
-    ...Array.from(cantidadPorProducto.entries()).flatMap(([productoId, cantidad]) => [
+    ...Array.from(cantidadStockPorProducto.entries()).flatMap(([productoId, cantidad]) => [
       prisma.producto.update({ where: { id: productoId }, data: { stockActual: { decrement: cantidad } } }),
       prisma.movimientoInventario.create({
         data: { productoId, usuarioId, tipo: "salida", motivo: "venta", cantidad },
@@ -885,9 +891,12 @@ cajaRouter.post("/ventas/:id/cancelar", async (req, res) => {
     for (const item of itemsActivos) {
       cantidadPorProducto.set(item.productoId, (cantidadPorProducto.get(item.productoId) ?? 0) + item.cantidad);
     }
+    // Mismo criterio que al confirmar: si algún ítem es un pack, se devuelve
+    // el stock de sus componentes, no el del pack (ver server/lib/packs.ts).
+    const cantidadStockPorProducto = await expandirCantidadesConPacks(cantidadPorProducto);
     await prisma.$transaction([
       prisma.venta.update({ where: { id: ventaId }, data: datosAnulacion }),
-      ...Array.from(cantidadPorProducto.entries()).flatMap(([productoId, cantidad]) => [
+      ...Array.from(cantidadStockPorProducto.entries()).flatMap(([productoId, cantidad]) => [
         prisma.producto.update({ where: { id: productoId }, data: { stockActual: { increment: cantidad } } }),
         prisma.movimientoInventario.create({
           data: { productoId, usuarioId, tipo: "entrada", motivo: "venta_anulada", cantidad },

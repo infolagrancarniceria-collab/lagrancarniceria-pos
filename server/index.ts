@@ -29,6 +29,7 @@ import { avisosRouter } from "./routes/avisos";
 import { cortesRouter } from "./routes/cortes";
 import { pedidosWebRouter } from "./routes/pedidosWeb";
 import { diagnosticoRouter } from "./routes/diagnostico";
+import { packsRouter } from "./routes/packs";
 import {
   aplicarMigracionesPendientes,
   reconstruirLotesCamaraFaltantes,
@@ -104,6 +105,7 @@ app.use("/api/camara", camaraRouter);
 app.use("/api/avisos", avisosRouter);
 app.use("/api/cortes", cortesRouter);
 app.use("/api/pedidos-web", pedidosWebRouter);
+app.use("/api/packs", packsRouter);
 app.use("/api/diagnostico", diagnosticoRouter);
 
 // En producción, el mismo servidor sirve la interfaz web ya compilada

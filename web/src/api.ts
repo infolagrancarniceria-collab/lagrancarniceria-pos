@@ -59,6 +59,38 @@ export interface Producto {
   promoEtiqueta: string | null;
   descripcionCorta: string | null;
   familiaCorte: string | null;
+  // Packs (combos de varios productos a un precio fijo) — ver Pack más
+  // abajo. Un pack ES un Producto más, con esta casilla en true.
+  esPack: boolean;
+}
+
+export interface PackComponente {
+  id: number;
+  packId: number;
+  componenteId: number;
+  cantidad: number;
+  componente: Producto;
+}
+
+export interface Pack extends Producto {
+  componentesPack: PackComponente[];
+}
+
+export interface ItemPackParseado {
+  textoOriginal: string;
+  cantidad: number;
+  unidad: "kg" | "unidad";
+  productoId: number | null;
+  productoDescripcion: string | null;
+}
+
+export interface LineaPackParseada {
+  linea: number;
+  textoOriginal: string;
+  nombre: string | null;
+  precio: number | null;
+  items: ItemPackParseado[];
+  error: string | null;
 }
 
 export interface CorteOpcion {
@@ -822,7 +854,7 @@ export const api = {
     crear: (
       data: Omit<
         Producto,
-        "id" | "categoria" | "activo" | "stockActual" | "visibleEnWeb" | "disponibilidadWeb" | "featured" | "lowStock"
+        "id" | "categoria" | "activo" | "stockActual" | "visibleEnWeb" | "disponibilidadWeb" | "featured" | "lowStock" | "esPack"
       >
     ) => post<Producto>("/api/productos", data),
     actualizar: (
@@ -838,6 +870,7 @@ export const api = {
         | "disponibilidadWeb"
         | "featured"
         | "lowStock"
+        | "esPack"
       >
     ) => put<Producto>(`/api/productos/${id}`, data),
     eliminar: (id: number) => del<void>(`/api/productos/${id}`),
@@ -879,6 +912,25 @@ export const api = {
         filas: FilaImportacionCosto[];
       }>(res);
     },
+  },
+  packs: {
+    listar: (incluirInactivos = false) => {
+      const qs = incluirInactivos ? "?incluirInactivos=true" : "";
+      return get<Pack[]>(`/api/packs${qs}`);
+    },
+    obtener: (id: number) => get<Pack>(`/api/packs/${id}`),
+    crear: (data: { plu?: string; descripcion: string; descripcionCorta?: string | null; precio: number; componentes: { productoId: number; cantidad: number }[] }) =>
+      post<Pack>("/api/packs", data),
+    actualizar: (
+      id: number,
+      data: { descripcion: string; descripcionCorta?: string | null; componentes: { productoId: number; cantidad: number }[] }
+    ) => put<Pack>(`/api/packs/${id}`, data),
+    eliminar: (id: number) => del<void>(`/api/packs/${id}`),
+    importarTexto: (texto: string, confirmar: boolean) =>
+      post<{ previsualizacion: boolean; creados?: number; lineas: LineaPackParseada[] }>("/api/packs/importar-texto", {
+        texto,
+        confirmar,
+      }),
   },
   precios: {
     cambiarIndividual: (data: {

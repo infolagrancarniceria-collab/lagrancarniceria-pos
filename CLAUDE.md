@@ -295,6 +295,7 @@ Todo corre **local**, en el PC de la carnicería, sin depender de internet:
 8. **Despachos a domicilio** — listo: comunas con costo de envío fijo, marcar una venta como despacho (suma el costo al total), y reporte por comuna. Ver "Módulo de despachos a domicilio" más abajo.
 9. **Cámara frigorífica** — listo (las 7 etapas: entrada de cajas con etiqueta impresa, salida con aviso FIFO y venta por mayor, inventario por escaneo con conciliación de faltantes, importador del sistema anterior, modo sin conexión del celular, y pruebas de punta a punta de todo junto). Ver "Módulo de cámara frigorífica" más abajo para el detalle completo. **Pendiente:** prueba con la impresora Gainscha real y confirmación del usuario usando el flujo completo con datos y hardware reales del local.
 10. **Sincronización con la página web** — listo (catálogo/comunas/opciones de corte hacia lagrancarniceria.com, y pedidos web hacia el panel "Pedidos web"). Ver "Sincronización con la página web (lagrancarniceria.com)" más abajo. **Pendiente:** el usuario todavía no cargó el catálogo real completo (falta confirmar los PLU de Pollo y de algunos productos de Artesanales — ver esa sección) ni configuró la sync desde una instalación real (todo probado contra `dev.db` local).
+11. **Packs** — listo: combos de varios productos a un precio fijo (un pack es un producto más, con su propia "receta" de componentes), creación manual o pegando texto (sin IA), venta en Punto de venta sin ningún cambio ahí, y sincronización con la web automática por ser un producto más. Ver "Packs (combos de varios productos a un precio fijo)" más abajo.
 
 ## Instalador de Windows
 Armado con `electron-builder` (`npm run dist:win`, ver README para el
@@ -3580,3 +3581,93 @@ Productos (antes decía "NORMAL"); el campo EAN sigue apareciendo solo con
 Unidad y desaparece con Pesable; y entrar directo a
 `/caja/buscar?numeroVenta=1` ya trae el resultado cargado, sin apretar
 "Buscar" a mano.
+
+## Packs (combos de varios productos a un precio fijo)
+A pedido del usuario: "necesito que implementes... una forma más rápida de
+crear packs y cargarlos en la página" — pensaba en pegar un texto con
+precios/cantidades/productos y que se creen solos tanto en el POS como en
+la web. Antes de programar se confirmaron 4 puntos clave: vender un pack
+**sí** descuenta el stock de cada producto que lo compone; el precio es
+**fijo**, escrito a mano (no se recalcula solo si cambian los productos);
+la carga rápida se hace con un **parseo automático sin IA** (no a través
+del asistente, para no depender de la clave de Anthropic ni repetir el
+problema ya visto con la lectura de facturas); y en la web el pack se ve
+**como un producto más del catálogo**.
+
+**Diseño clave: un pack ES un Producto más** (`Producto.esPack`), no una
+entidad aparte — tiene su propio PLU, precio y aparece en el buscador de
+Caja/Punto de venta exactamente igual que cualquier producto, **sin
+ningún cambio en esas pantallas**. Esto además significa que la
+sincronización con la página web (ver "Sincronización con la página web"
+más arriba) ya lo incluye solo, sin tocar ese código ni el repositorio de
+la web para nada — un pack visible (`visibleEnWeb`) se sube como cualquier
+otro producto, con su precio y una descripción de qué incluye.
+
+- **`PackComponente`** (tabla nueva): la "receta" del pack — qué productos
+  lleva y cuánto de cada uno (en la misma unidad que ya use ese producto:
+  kg si es Pesable/Importe, unidades si es Normal/Unidad). Único por
+  (pack, componente). Un pack nunca lleva su propio `stockActual` (queda
+  en 0, sin usar) — lo que importa es el stock de cada componente.
+- **Vender/anular un pack expande sus componentes**
+  (`server/lib/packs.ts`, `expandirCantidadesConPacks()`, usada desde
+  `POST /ventas/:id/confirmar` y `POST /ventas/:id/cancelar` en
+  `server/routes/caja.ts`): si un ítem de la venta es un pack, no se toca
+  el stock del pack — se descuenta (o se devuelve, al anular) el stock de
+  cada componente multiplicado por cuántos packs se vendieron. Si el mismo
+  producto se vendió suelto Y además viene de un pack en la misma venta,
+  las cantidades se suman en un solo movimiento de inventario.
+- **Categoría "Packs" automática** (código "90", mismo patrón que "Sin
+  categorizar"), y PLU auto-sugerido (mismo criterio que
+  `/productos/proximo-plu`) para no tener que pensar en ninguno de los
+  dos al crear un pack rápido. Un pack no puede llevar otro pack adentro
+  (se valida al crear/editar), para no complicar la expansión de stock con
+  recursividad.
+- **`server/routes/packs.ts`** (`GET/POST/PUT/DELETE /api/packs`): crear/
+  editar a mano desde la pantalla nueva "Packs" (menú → Productos → 📦
+  Packs). El precio solo se edita en la creación — cambiarlo después pasa
+  por el mismo endpoint de siempre (`/api/precios/individual`, el que ya
+  usa Productos → editar → cambiar precio) para quedar registrado en el
+  historial, igual que cualquier producto; `descripcionCorta` se arma sola
+  a partir de los componentes si se deja vacía (ej. "Incluye: 2 Asado de
+  tira, 1 Longaniza Tradicional, 1 Carbón 5kg"), pero se puede escribir una
+  propia.
+- **Parseo de texto, sin IA** (`parsearTextoPacks()` en
+  `server/lib/packs.ts`, `POST /api/packs/importar-texto`, mismo patrón
+  "previsualizar → confirmar" ya usado en el resto del sistema): una línea
+  por pack, `Nombre del pack: producto, producto - precio`. Cada producto
+  puede llevar la cantidad **antes** ("2kg Asado de tira") o **después**
+  ("Longaniza 0.5kg"), para aceptar la forma más natural de escribirlo sin
+  obligar a un único orden — y **prueba primero si el fragmento COMPLETO ya
+  es el nombre exacto de un producto** antes de intentar separar una
+  cantidad, indispensable para no confundir un producto cuyo propio nombre
+  ya termina en un número+unidad (ej. "Carbón 5kg") con una cantidad
+  escrita aparte (bug real encontrado y corregido durante las pruebas: sin
+  este orden, "Carbón 5kg" se interpretaba como "5kg de Carbón" en vez de
+  "1 unidad de Carbón 5kg"). El precio se reconoce por el último `$` de la
+  línea, o si no hay ninguno, el último número suelto. **Nunca adivina**:
+  un producto que no calce exacto (insensible a mayúsculas) con el
+  catálogo activo deja toda la línea marcada con error, sin crear nada a
+  medias.
+
+Probado de punta a punta contra el servidor real (base de datos nueva,
+creada desde cero en este contenedor — ver nota técnica abajo): el
+importador de texto con 3 líneas (2 válidas, 1 con un producto inventado)
+creó exactamente 2 packs, con PLU y categoría "Packs" asignados solos y
+`descripcionCorta` armada sola; vender 2 unidades de un pack de 3
+componentes descontó exactamente el doble de cada uno (confirmado
+numéricamente) sin tocar el stock propio del pack; anular esa venta
+devolvió el stock exacto a los valores originales. Con Playwright contra
+las pantallas reales: crear un pack a mano desde "Packs" (buscar un
+producto, agregarlo como componente, guardar) lo deja disponible, y
+buscarlo y agregarlo en Punto de venta funciona exactamente igual que
+cualquier producto — confirmado que al confirmar esa venta se descontó
+solo el stock del componente correcto (1 unidad), sin afectar los otros
+productos.
+
+**Nota técnica, no relacionada con esta funcionalidad:** este contenedor
+se reinició durante la sesión (ver el aviso de la plataforma) y perdió
+`dev.db`, `node_modules` y `.env` (nunca se suben a git, por diseño) —
+se recrearon desde cero con `npm install` + `cp .env.example .env` +
+`npx prisma migrate deploy` antes de poder seguir trabajando, confirmando
+de paso que las 27 migraciones anteriores siguen aplicándose limpias en
+una instalación nueva.
