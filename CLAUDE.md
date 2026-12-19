@@ -3828,3 +3828,58 @@ desarrollo, sin afectar la corrección del cálculo) — datos de prueba
 El usuario pidió además modificar la sección de charcutería, pero aclaró
 "eso lo dejaremos para más adelante" — no se tocó nada todavía, queda
 pendiente para cuando lo pida.
+
+## Caja: el vuelto se tapaba por la impresión, y "Últimas ventas de hoy" con reimprimir
+El usuario reportó tres síntomas de golpe en Punto de venta: "ya no sale el
+historial de las últimas 3 compras", "tampoco da la posibilidad de
+re-imprimir", y "tampoco aparece cuanto vuelto dar... aparece, pero muy
+rápido y a veces no da tiempo a revisar". Antes de tocar código se
+investigó cada síntoma por separado y se confirmaron las causas con el
+usuario antes de implementar (ver preguntas abajo).
+
+### Causa real del vuelto "muy rápido" (bug real, confirmado y corregido)
+No era un bug de que el aviso de Vuelto se cerrara solo — reproducido con
+Playwright apretando Enter de verdad (no un click programático), el aviso
+se quedaba en pantalla sin ningún problema. La causa real: desde que un
+pago que cubre el total **confirma la venta sola** (ver "Sacado el margen
+del carrito... dos bugs corregidos en 'Ir a pagar'" más arriba), confirmar
+dispara la impresión del vale casi en el mismo instante en que aparece el
+aviso de Vuelto — y en un PC sin la app instalada (ej. el mesón, que se usa
+por navegador), eso abre el diálogo de impresión de Windows **encima** de
+la pantalla, tapando el aviso antes de que el cajero alcance a leerlo con
+calma.
+
+**Corregido** en `web/src/pages/PuntoDeVenta.tsx`: si el pago que se acaba
+de registrar deja vuelto que mostrar, la confirmación (y la impresión que
+dispara) se deja pendiente en un estado nuevo (`ventaPendienteTrasVuelto`)
+en vez de dispararse al toque — recién se confirma/imprime cuando el
+cajero cierra el aviso con "Entendido". Si no hay vuelto (pago exacto o con
+tarjeta/crédito), el comportamiento no cambió: se confirma e imprime
+inmediato, igual que antes.
+
+### "Últimas ventas de hoy" con botón Reimprimir (nueva sección)
+Consultado con el usuario, "el historial de las últimas 3 compras" se
+refería a una lista de las últimas ventas del día en Caja (no a un
+historial por cliente, que no existe en el sistema). Nueva sección en la
+columna derecha de Punto de Venta, debajo de Comentario: las últimas 3
+ventas confirmadas hoy (N° de venta, hora, total) con un botón
+**"Reimprimir"** por cada una — reusa exactamente el mismo mecanismo ya
+usado para imprimir la venta recién confirmada (vale oculto +
+`imprimirSilencioso`, ver `ventaParaImprimir`), sin duplicar lógica. Se
+actualiza sola al entrar a la pantalla y después de cada venta confirmada.
+Esto también resuelve el segundo síntoma ("ya no da la posibilidad de
+re-imprimir"): antes, si la impresión automática fallaba o no se notaba, la
+única forma de reimprimir era salir a "Buscar venta" y buscar la venta a
+mano — ahora hay un botón a mano sin salir de Punto de Venta, para la venta
+recién hecha o cualquiera de las dos anteriores.
+
+Probado de punta a punta con Playwright contra el servidor real (apretando
+Enter de verdad en el campo de Efectivo recibido, no un click programático,
+para reproducir el flujo real del cajero): una venta de $8.000 pagada con
+$10.000 en efectivo muestra el aviso de Vuelto ($2.000) y **se queda
+visible sin interrupciones** al menos 2 segundos (antes el diálogo de
+impresión lo habría tapado casi al toque); la venta recién se confirma e
+imprime al cerrar el aviso con "Entendido"; la sección "Últimas ventas de
+hoy" muestra la venta recién confirmada con hora y total correctos, y su
+botón "Reimprimir" dispara la impresión sin error — datos de prueba
+(venta, pago, movimiento de inventario, stock) revertidos después.

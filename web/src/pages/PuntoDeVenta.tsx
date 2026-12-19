@@ -35,7 +35,19 @@ export default function PuntoDeVenta() {
   const [vueltoAMostrar, setVueltoAMostrar] = useState<{ vuelto: number; entregado: number; venta: number } | null>(
     null
   );
+  // Si el pago que se acaba de registrar ya cubre el total Y hay vuelto que
+  // mostrar, la confirmación (y la impresión automática que dispara) se
+  // deja pendiente acá en vez de dispararse al toque — ver agregarPago más
+  // abajo: imprimir al mismo tiempo que aparece el aviso de Vuelto hacía que
+  // el diálogo de impresión (en un PC sin la app instalada) tapara el aviso
+  // antes de que el cajero alcanzara a leerlo. Se confirma recién al cerrar
+  // el aviso con "Entendido".
+  const [ventaPendienteTrasVuelto, setVentaPendienteTrasVuelto] = useState<number | null>(null);
   const [productos, setProductos] = useState<Producto[]>([]);
+  // Últimas ventas confirmadas hoy, para poder reimprimir el vale de
+  // cualquiera de ellas sin salir de Punto de Venta (ej. si la impresión
+  // automática de la última venta falló o no se alcanzó a revisar a tiempo).
+  const [ultimasVentas, setUltimasVentas] = useState<Venta[]>([]);
   const [comunas, setComunas] = useState<Comuna[]>([]);
   const [mostrarSelectorComuna, setMostrarSelectorComuna] = useState(false);
   const [buscar, setBuscar] = useState("");
@@ -106,6 +118,7 @@ export default function PuntoDeVenta() {
   useEffect(() => {
     iniciarVenta();
     api.comunas.listar().then(setComunas).catch((e) => setError(e.message));
+    cargarUltimasVentasHoy();
   }, []);
 
   // Atajos de teclado para no ocupar espacio en pantalla ni depender del
@@ -250,6 +263,35 @@ export default function PuntoDeVenta() {
         }
       }
       setVenta(actual);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  // Trae las últimas 3 ventas ya confirmadas hoy, para la sección "Últimas
+  // ventas de hoy" — informativo, así que un error acá no interrumpe nada
+  // de la venta en curso.
+  async function cargarUltimasVentasHoy() {
+    try {
+      const hoy = new Date();
+      const hoyTexto = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}-${String(
+        hoy.getDate()
+      ).padStart(2, "0")}`;
+      const ventasHoy = await api.caja.buscarVentas({ desde: hoyTexto, hasta: hoyTexto });
+      setUltimasVentas(ventasHoy.slice(0, 3));
+    } catch {
+      // Silencioso a propósito, ver comentario de arriba.
+    }
+  }
+
+  // Reimprime el vale de cualquier venta ya confirmada (ej. una de "Últimas
+  // ventas de hoy") sin salir de Punto de Venta — reusa exactamente el mismo
+  // mecanismo ya usado para imprimir la venta recién confirmada (vale oculto
+  // + imprimirSilencioso, ver el efecto que observa ventaParaImprimir).
+  async function reimprimirVenta(ventaId: number) {
+    try {
+      const detalle = await api.caja.obtenerVenta(ventaId);
+      setVentaParaImprimir(detalle);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -437,7 +479,18 @@ export default function PuntoDeVenta() {
       const cubiertoAhora =
         faltaAhora === 0 || (hayEfectivoAhora && Math.abs(faltaAhora) <= TOLERANCIA_REDONDEO_EFECTIVO);
       if (cubiertoAhora) {
-        await ejecutarConfirmarVenta(actualizada.id);
+        if (vueltoAEntregar > 0) {
+          // Hay vuelto que mostrar: se deja la confirmación (y la
+          // impresión automática que dispara) pendiente para cuando el
+          // cajero cierre el aviso de Vuelto con "Entendido" — ver ese
+          // botón más abajo. Confirmar/imprimir ahora mismo, al mismo
+          // tiempo que aparece el aviso, hacía que el diálogo de impresión
+          // (en un PC sin la app instalada) lo tapara casi al toque, sin
+          // tiempo de leerlo.
+          setVentaPendienteTrasVuelto(actualizada.id);
+        } else {
+          await ejecutarConfirmarVenta(actualizada.id);
+        }
       }
     } catch (e) {
       setError((e as Error).message);
@@ -570,6 +623,7 @@ export default function PuntoDeVenta() {
       setVentaParaImprimir(ventaConfirmada);
       setMostrarModalPago(false);
       await iniciarVenta();
+      await cargarUltimasVentasHoy();
       setMensaje(`Venta #${ventaId} confirmada — imprimiendo vale...`);
     } catch (e) {
       setError((e as Error).message);
@@ -1172,6 +1226,30 @@ export default function PuntoDeVenta() {
               </>
             )}
           </section>
+
+          <section className="tarjeta tarjeta-mini">
+            <h2>Últimas ventas de hoy</h2>
+            {ultimasVentas.length === 0 ? (
+              <p className="ayuda">Todavía no hay ventas confirmadas hoy.</p>
+            ) : (
+              <table className="tabla">
+                <tbody>
+                  {ultimasVentas.map((v) => (
+                    <tr key={v.id}>
+                      <td>#{v.id}</td>
+                      <td>{new Date(v.fecha).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })}</td>
+                      <td>{formatoCLP(v.total)}</td>
+                      <td>
+                        <button type="button" className="boton-chico" onClick={() => reimprimirVenta(v.id)}>
+                          Reimprimir
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
         </div>
       </div>
 
@@ -1228,7 +1306,19 @@ export default function PuntoDeVenta() {
             <p>
               Entregó {formatoCLP(vueltoAMostrar.entregado)} · venta {formatoCLP(vueltoAMostrar.venta)}
             </p>
-            <button type="button" className="boton boton-primario" onClick={() => setVueltoAMostrar(null)} autoFocus>
+            <button
+              type="button"
+              className="boton boton-primario"
+              onClick={async () => {
+                setVueltoAMostrar(null);
+                if (ventaPendienteTrasVuelto != null) {
+                  const ventaId = ventaPendienteTrasVuelto;
+                  setVentaPendienteTrasVuelto(null);
+                  await ejecutarConfirmarVenta(ventaId);
+                }
+              }}
+              autoFocus
+            >
               Entendido
             </button>
           </div>
