@@ -8,6 +8,7 @@ import {
   type Categoria,
   type FilaImportacionCosto,
   type FilaImportacionProductos,
+  type LineaComboParseada,
   type ProductoConUltimoCosto,
 } from "../api";
 import SelectorCategoria from "../components/SelectorCategoria";
@@ -47,6 +48,17 @@ export default function Productos() {
   const [previewImportarCostos, setPreviewImportarCostos] = useState<FilaImportacionCosto[] | null>(null);
   const [mensajeImportarCostos, setMensajeImportarCostos] = useState<string | null>(null);
   const [errorImportarCostos, setErrorImportarCostos] = useState<string | null>(null);
+
+  // Combos: carga rápida pegando texto (ver server/lib/combosTexto.ts) — un
+  // Combo es un Producto más (Producto.esCombo + ComboComponente, ya
+  // existía solo para pedidos de la web), a pedido del usuario se agregó
+  // esta forma rápida de crear varios de una vez en vez de armarlos uno
+  // por uno desde "Nuevo producto".
+  const [mostrarImportarCombos, setMostrarImportarCombos] = useState(false);
+  const [textoImportarCombos, setTextoImportarCombos] = useState("");
+  const [previewImportarCombos, setPreviewImportarCombos] = useState<LineaComboParseada[] | null>(null);
+  const [mensajeImportarCombos, setMensajeImportarCombos] = useState<string | null>(null);
+  const [errorImportarCombos, setErrorImportarCombos] = useState<string | null>(null);
 
   const [modoCategorizar, setModoCategorizar] = useState(false);
   const [seleccionados, setSeleccionados] = useState<Set<number>>(new Set());
@@ -160,6 +172,36 @@ export default function Productos() {
     }
   }
 
+  async function previsualizarImportarCombos(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorImportarCombos(null);
+    setMensajeImportarCombos(null);
+    if (!textoImportarCombos.trim()) return;
+    try {
+      const resultado = await api.productos.importarTextoCombos(textoImportarCombos, false);
+      setPreviewImportarCombos(resultado.lineas);
+    } catch (e) {
+      setErrorImportarCombos((e as Error).message);
+    }
+  }
+
+  async function aplicarImportarCombos() {
+    if (!textoImportarCombos.trim()) return;
+    const validas = previewImportarCombos?.filter((l) => !l.error).length ?? 0;
+    const confirmado = window.confirm(`¿Crear ${validas} combo(s) nuevo(s)?`);
+    if (!confirmado) return;
+    try {
+      const resultado = await api.productos.importarTextoCombos(textoImportarCombos, true);
+      setMensajeImportarCombos(`Combos creados: ${resultado.creados}`);
+      setPreviewImportarCombos(null);
+      setTextoImportarCombos("");
+      recargarProductos();
+      mostrarToast("Combos creados", `${resultado.creados} combo(s) creado(s) desde el texto pegado.`);
+    } catch (e) {
+      setErrorImportarCombos((e as Error).message);
+    }
+  }
+
   function alternarSeleccion(id: number) {
     setSeleccionados((actual) => {
       const nuevo = new Set(actual);
@@ -254,6 +296,9 @@ export default function Productos() {
           </button>
           <button type="button" onClick={() => setMostrarImportarCostos((v) => !v)}>
             {mostrarImportarCostos ? "Cerrar importar costos" : "Importar costos (CSV)"}
+          </button>
+          <button type="button" onClick={() => setMostrarImportarCombos((v) => !v)}>
+            {mostrarImportarCombos ? "Cerrar importar combos" : "Importar combos (pegar texto)"}
           </button>
           <button
             type="button"
@@ -406,6 +451,71 @@ export default function Productos() {
               {previewImportarCostos.some((f) => !f.error) && (
                 <button type="button" className="boton boton-primario" onClick={aplicarImportarCostos}>
                   Confirmar y actualizar costos válidos
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {mostrarImportarCombos && (
+        <section className="tarjeta">
+          <h2>Importar combos pegando texto</h2>
+          <p className="ayuda">
+            Una línea por combo: <code>Nombre del combo: producto, producto - precio</code>. Ejemplo:{" "}
+            <code>Pack Asado Familiar: 2kg Asado de tira, 1 Longaniza Tradicional, Carbón 5kg - $25.000</code>. Cada
+            producto debe calzar exacto (sin importar mayúsculas) con su nombre o PLU en el catálogo — si no, la
+            línea queda marcada con error y no se crea nada a medias. El precio del combo es fijo, no se recalcula
+            solo si cambian los componentes.
+          </p>
+          {errorImportarCombos && <ModalAlerta mensaje={errorImportarCombos} onCerrar={() => setErrorImportarCombos(null)} />}
+          {mensajeImportarCombos && <p className="exito">{mensajeImportarCombos}</p>}
+          <form onSubmit={previsualizarImportarCombos}>
+            <textarea
+              value={textoImportarCombos}
+              onChange={(e) => setTextoImportarCombos(e.target.value)}
+              rows={5}
+              placeholder={"Pack Asado Familiar: 2kg Asado de tira, 1 Longaniza Tradicional, Carbón 5kg - $25.000"}
+              style={{ width: "100%" }}
+            />
+            <button type="submit" disabled={!textoImportarCombos.trim()}>
+              Previsualizar
+            </button>
+          </form>
+
+          {previewImportarCombos && (
+            <>
+              <table className="tabla">
+                <thead>
+                  <tr>
+                    <th>Línea</th>
+                    <th>Nombre</th>
+                    <th>Componentes</th>
+                    <th>Precio</th>
+                    <th>Estado</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {previewImportarCombos.map((l) => (
+                    <tr key={l.linea} className={l.error ? "fila-error" : ""}>
+                      <td>{l.linea}</td>
+                      <td>{l.nombre ?? "—"}</td>
+                      <td>
+                        {l.items.length === 0
+                          ? "—"
+                          : l.items
+                              .map((i) => `${i.cantidad} ${i.unidad === "kg" ? "kg" : "un."} ${i.productoDescripcion ?? i.textoOriginal}`)
+                              .join(", ")}
+                      </td>
+                      <td>{l.precio != null ? formatoCLP(l.precio) : "—"}</td>
+                      <td>{l.error ?? "OK"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {previewImportarCombos.some((l) => !l.error) && (
+                <button type="button" className="boton boton-primario" onClick={aplicarImportarCombos}>
+                  Confirmar y crear combos válidos
                 </button>
               )}
             </>

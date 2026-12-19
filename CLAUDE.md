@@ -3779,3 +3779,156 @@ trazabilidad (lote→transferencia de origen, materia prima→lotes/ventas,
 consolidado por unidad de negocio). `server/tsconfig.json` excluye
 `__tests__` del build de producción (`dist-server`) — los tests no viajan
 dentro del instalador.
+
+## Fusión con la versión real del sistema (main) — diciembre 2026
+El usuario reportó que, después de instalar un instalador nuevo armado
+desde esta rama, "se eliminaron varias cosas de la caja" (faltaba el
+resumen de ventas online/mayoristas y la "caja auxiliar"). Investigando
+se encontró la causa real: **no se eliminó nada por un bug** — esta rama
+(`claude/architecture-stack-proposal-8rkqp2`) llevaba **178 commits de
+atraso** respecto a `main`, y el instalador reportado se había armado
+desde esta rama atrasada por primera vez. Mientras tanto, `main` había
+recibido un universo entero de funcionalidad en paralelo (el módulo de
+Charcutería completo, Venta Mayorista, Caja Online, Dividir Caja,
+Cuadratura de Caja, Clientes, WhatsApp, el primer set de tests
+automatizados del repo, y más), además de su propia corrección del mismo
+bug de vuelto que esta rama también había corregido por separado. Esta
+rama, por su parte, solo tenía 5 commits propios que `main` no tenía.
+
+**Decidido junto al usuario:** fusionar los 178 commits de `main` hacia
+esta rama (no al revés), conservando lo propio de esta rama que fuera
+genuinamente nuevo, probar todo a fondo, y recién ahí armar un instalador
+con todo junto.
+
+- **Regla seguida para resolver cada conflicto:** donde `main` ya tenía
+  una implementación equivalente o mejor de algo que esta rama también
+  había tocado, se tomó la versión de `main` completa (ej.
+  `PuntoDeVenta.tsx`, `ControlPrecios.tsx`, `Inventario.tsx`,
+  `ProductoForm.tsx` y varios reportes) — para no dejar dos versiones
+  distintas de la misma pantalla conviviendo a medias. Lo genuinamente
+  propio de esta rama (sin equivalente en `main`) se re-integró a mano:
+  el botón "← Volver" que recuerda el filtro exacto de la pantalla
+  anterior (`BotonVolver.tsx` + `useFiltroUrl()`, ver más abajo en el
+  historial de este archivo) se mantuvo tal cual, porque `main` no tenía
+  nada parecido.
+- **"Packs" (combos de varios productos a un precio fijo) vs. el "Combo"
+  que ya existía en `main`:** esta rama había construido, en paralelo, un
+  sistema de "Packs" (`Producto.esPack` + `PackComponente`) pensado para
+  cobrarse directo en el mesón — sin saber que `main` ya tenía un sistema
+  prácticamente idéntico llamado "Combo" (`Producto.esCombo` +
+  `ComboComponente`), pero documentado hasta ese momento como **solo para
+  cotizaciones de la página web**, nunca vendible en Punto de Venta.
+  **Decidido junto al usuario:** en vez de mantener dos sistemas paralelos
+  haciendo lo mismo, se eliminó por completo "Packs" (modelo, migración,
+  rutas, pantalla) y se extendió el "Combo" de `main` para que también se
+  pueda cobrar en el mesón — ver la sección siguiente para el detalle.
+- **Base de datos de desarrollo recreada desde cero:** el historial de
+  migraciones de `prisma/dev.db` quedó con un desajuste tras la fusión
+  (una migración de "Packs" que ya no existía en el código). Como
+  `dev.db` es solo una base de datos local de desarrollo/pruebas (no datos
+  de producción de ningún usuario real), se borró y se volvió a crear
+  aplicando las 57 migraciones desde cero (`npx prisma migrate deploy`),
+  en vez de intentar reparar el historial a mano.
+- **Verificación de que nada se rompió con la fusión:** `npm run
+  typecheck` (servidor + web) limpio, y el set de tests automatizados que
+  trajo `main` (`npm test`, vitest + supertest) corriendo completo: **165
+  tests en 32 archivos, todos pasando** — incluyendo los 3 tests nuevos
+  agregados en esta misma fusión (ver más abajo).
+- La fusión se subió en un commit propio y separado (antes de agregar
+  ninguna funcionalidad nueva encima), con un mensaje explicando la causa
+  raíz del reporte del usuario y qué se conservó/descartó y por qué — para
+  que quede claro en el historial de git que nada se perdió por error.
+
+## Combos: venta en Punto de Venta + carga rápida pegando texto
+Con la decisión de extender el "Combo" existente (ver sección anterior),
+se hicieron dos cosas:
+
+- **Vender un Combo directo en el mesón — confirmado que ya funcionaba,
+  sin tocar código de venta:** revisando `agregarItemAVenta` (agregar un
+  producto a una venta) y el buscador de productos (`GET /api/productos`,
+  el mismo que usa Punto de Venta) se confirmó que **ninguno de los dos
+  excluye productos con `esCombo: true`** — un Combo ya era buscable y
+  vendible desde el mesón sin ningún cambio, porque `expandirCombos()`
+  (que reparte la cantidad vendida/anulada de un combo entre el stock de
+  sus componentes) ya era independiente del canal de venta. Confirmado con
+  un test nuevo (`server/__tests__/comboVentaPOS.test.ts`): buscar un
+  combo, agregarlo a una venta normal (`canal: "local"`, el mesón), pagar
+  y confirmar — el stock del componente baja exactamente lo esperado (2
+  unidades del combo × 1 unidad del componente cada uno) y el stock del
+  combo en sí se queda en 0 (nunca tuvo stock propio).
+- **Carga rápida de varios combos pegando texto** (`Productos.tsx`, nuevo
+  panel plegable "Importar combos (pegar texto)", mismo patrón ya usado
+  para "Importar costos (CSV)"): una línea por combo, formato
+  `Nombre del combo: producto, producto - precio` (ej. "Pack Asado
+  Familiar: 2kg Asado de tira, 1 Longaniza Tradicional - $25.000"). Cada
+  producto mencionado tiene que calzar **exacto** (sin importar
+  mayúsculas) con su nombre o PLU en el catálogo — si no, la línea queda
+  marcada con error y esa línea no se crea (nunca se adivina un producto
+  parecido). Mismo patrón de dos pasos "previsualizar → confirmar" que el
+  resto del sistema. Técnicamente:
+  - `server/lib/combosTexto.ts` (`parsearTextoCombos`): parser
+    determinístico (sin IA), adaptado del parser que tenía el commit
+    original de "Packs" — se reutilizó toda la lógica de extracción de
+    cantidad/precio por regex, solo renombrada y con las partes
+    específicas de Packs (expansión de cantidades, armado de descripción)
+    sacadas, porque esas ya las resuelve el propio Combo de `main`
+    (`expandirCombos`/`regenerarDescripcionCombo`).
+  - `POST /api/productos/combos/importar-texto` (`server/routes/
+    productos.ts`): crea cada combo con `esCombo: true`, lo asigna a una
+    categoría fija "Combos" (código `"90"`, se crea sola la primera vez,
+    mismo patrón que "Sin categorizar"), le genera un PLU automático
+    (`calcularProximoPlu`, incrementado localmente línea por línea dentro
+    de la misma carga para no chocar entre sí), crea sus
+    `ComboComponente` y llama a `regenerarDescripcionCombo` para armar la
+    descripción corta automática.
+  - Probado con 2 tests nuevos (`server/__tests__/comboImportarTexto.test.ts`):
+    previsualizar sin crear nada y confirmar creando el combo con sus
+    componentes y categoría "Combos" correctos; y que un producto
+    mencionado que no calza con el catálogo deja la línea con error sin
+    crear ningún combo.
+  - **Probado también con Playwright contra el servidor real**, de punta a
+    punta: pegar el texto de un combo con 2 productos reales → previsualizar
+    (muestra ambos componentes y el precio correctos) → confirmar → el
+    combo aparece en la tabla de Productos con el marcador "(combo)" y la
+    categoría "Combos" → buscarlo desde Punto de Venta (el mismo buscador
+    que usa cualquier producto) lo encuentra → agregarlo al carrito
+    funciona con el precio correcto — datos de prueba limpiados después.
+
+## Filtro de categoría también en "Ingreso de mercadería"
+Esta rama ya había agregado antes un filtro de categoría opcional al
+buscador de producto de "Cargar factura" y "Entrada de cámara" (ver
+"Filtro de categoría en cargar facturas..." más arriba en este archivo) —
+pero `main`, en paralelo, había unificado esas dos pantallas en una sola
+("Ingreso de mercadería", `IngresoMercaderia.tsx`, con dos modos no
+excluyentes "Por kilo" y "Por unidad / congelados"), así que ese filtro se
+perdió al tomar la versión de `main` durante la fusión (ver sección de la
+fusión más arriba). Se volvió a agregar, esta vez sobre la pantalla
+unificada:
+
+- **Mismo patrón de siempre** (`SelectorCategoria`, opcional, no
+  obligatorio): un selector de categoría por línea, independiente para el
+  modo "Por kilo" y el modo "Por unidad" (cada uno tiene sus propias
+  líneas y su propio estado) — elegir una categoría acota el buscador de
+  producto de esa línea a solo esa categoría; dejarlo en "Todas las
+  categorías" busca en todo el catálogo, igual que antes de este cambio.
+  Es independiente de "familia" (la lista fija Vacuno/Cerdo/Pollo/Otros
+  que ya tenía el modo "Por kilo" para cámara) — "familia" sigue
+  funcionando exactamente igual, el filtro nuevo es sobre la categoría
+  real del catálogo de Productos.
+  **A propósito no se guarda en el borrador** (`localStorage`, para no
+  perder una factura a medio tipear si se sale de la pantalla): es solo
+  una ayuda para buscar más rápido, no un dato de la factura en sí, así
+  que una línea restaurada desde un borrador siempre vuelve a "todas las
+  categorías".
+- Reutiliza `api.productos.listar({ buscar, categoriaId })`, que ya
+  soportaba el parámetro `categoriaId` desde antes (usado por otras
+  pantallas) — no hizo falta ningún cambio en el servidor.
+
+Probado con Playwright contra el servidor real, con productos de prueba en
+dos categorías distintas (uno pesable y otro por unidad en cada una): en
+el modo "Por kilo", buscar sin filtro trae productos de ambas categorías y
+filtrando por una de ellas solo trae los de esa categoría; en el modo "Por
+unidad", mismo resultado (y sigue excluyendo correctamente los productos
+pesables que no son de la familia "Congelados", la restricción que ya
+tenía ese modo desde antes, sin que el filtro nuevo la afecte) — datos de
+prueba limpiados después.

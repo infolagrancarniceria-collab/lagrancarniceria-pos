@@ -22,6 +22,7 @@ import { mostrarToast } from "../lib/toast";
 import ModalAlerta from "../components/ModalAlerta";
 import ModalConfirmarClave from "../components/ModalConfirmarClave";
 import ParMargen from "../components/ParMargen";
+import SelectorCategoria from "../components/SelectorCategoria";
 
 // Pantalla única de ingreso de mercadería — a pedido del usuario, para no
 // tener que elegir de entrada entre dos pantallas distintas ("Ingreso a
@@ -60,6 +61,13 @@ interface LineaKilo {
   procedencia: ProcedenciaCamara | "";
   producto: Producto | null;
   buscarProducto: string;
+  // Filtro opcional, a pedido del usuario — elegir una categoría del
+  // catálogo (ej. "Vacuno") acota el buscador de producto a solo esa
+  // categoría, para no tener que leer nombres parecidos de otras
+  // categorías al tipear. Independiente de "familia" (la lista fija de
+  // cámara, Vacuno/Cerdo/Pollo/Otros) — esto filtra por la categoría real
+  // del catálogo de Productos.
+  categoriaId: number | "";
   resultados: Producto[];
   info: ProductoConCosto | null;
   precioNuevo: string;
@@ -83,6 +91,7 @@ function lineaKiloVacia(id: number): LineaKilo {
     procedencia: "",
     producto: null,
     buscarProducto: "",
+    categoriaId: "",
     resultados: [],
     info: null,
     precioNuevo: "",
@@ -104,6 +113,8 @@ interface LineaUnidad {
   id: number;
   producto: Producto | null;
   buscarProducto: string;
+  // Mismo filtro opcional de categoría que LineaKilo — ver su comentario.
+  categoriaId: number | "";
   resultados: Producto[];
   info: ProductoConCosto | null;
   precioNuevo: string;
@@ -123,6 +134,7 @@ function lineaUnidadVacia(id: number): LineaUnidad {
     id,
     producto: null,
     buscarProducto: "",
+    categoriaId: "",
     resultados: [],
     info: null,
     precioNuevo: "",
@@ -241,6 +253,10 @@ export default function IngresoMercaderia() {
     ? borrador.lineasKilo.map((l) => ({
         ...l,
         buscarProducto: "",
+        // El filtro de categoría es solo una ayuda para buscar, no un dato
+        // de la factura — no se guarda en el borrador, siempre vuelve a
+        // "todas las categorías" al restaurar uno.
+        categoriaId: "" as const,
         resultados: [],
         info: null,
         decisionPrecio: "pendiente" as const,
@@ -252,6 +268,7 @@ export default function IngresoMercaderia() {
     ? borrador.lineasUnidad.map((l) => ({
         ...l,
         buscarProducto: "",
+        categoriaId: "" as const,
         resultados: [],
         info: null,
         decisionPrecio: "pendiente" as const,
@@ -456,16 +473,26 @@ export default function IngresoMercaderia() {
     setLineasKilo((actual) => actual.map((l) => (l.id === id ? { ...l, ...cambios } : l)));
   }
 
-  function buscarProductoLineaKilo(id: number, texto: string) {
+  function buscarProductoLineaKilo(id: number, texto: string, categoriaId: number | "") {
     actualizarLineaKilo(id, { buscarProducto: texto, producto: null, info: null });
     if (!texto.trim()) {
       actualizarLineaKilo(id, { resultados: [] });
       return;
     }
     api.productos
-      .listar({ buscar: texto })
+      .listar({ buscar: texto, categoriaId: categoriaId || undefined })
       .then((resultados) => actualizarLineaKilo(id, { resultados }))
       .catch((e) => setError(e.message));
+  }
+
+  // El filtro de categoría es opcional: elegirla acota el buscador a solo
+  // esa categoría; se puede dejar vacío para buscar en todo el catálogo.
+  function cambiarCategoriaLineaKilo(id: number, categoriaId: number | "") {
+    actualizarLineaKilo(id, { categoriaId });
+    const linea = lineasKilo.find((l) => l.id === id);
+    if (linea && !linea.producto && linea.buscarProducto.trim()) {
+      buscarProductoLineaKilo(id, linea.buscarProducto, categoriaId);
+    }
   }
 
   function elegirProductoKilo(id: number, producto: Producto) {
@@ -540,18 +567,27 @@ export default function IngresoMercaderia() {
     setLineasUnidad((actual) => actual.map((l) => (l.id === id ? { ...l, ...cambios } : l)));
   }
 
-  function buscarProductoLineaUnidad(id: number, texto: string) {
+  function buscarProductoLineaUnidad(id: number, texto: string, categoriaId: number | "") {
     actualizarLineaUnidad(id, { buscarProducto: texto, producto: null, info: null });
     if (!texto.trim()) {
       actualizarLineaUnidad(id, { resultados: [] });
       return;
     }
     api.productos
-      .listar({ buscar: texto })
+      .listar({ buscar: texto, categoriaId: categoriaId || undefined })
       .then((resultados) =>
         actualizarLineaUnidad(id, { resultados: resultados.filter((p) => calificaParaUnidad(p, categoriasPorId)) })
       )
       .catch((e) => setError(e.message));
+  }
+
+  // Mismo filtro opcional de categoría que cambiarCategoriaLineaKilo — ver su comentario.
+  function cambiarCategoriaLineaUnidad(id: number, categoriaId: number | "") {
+    actualizarLineaUnidad(id, { categoriaId });
+    const linea = lineasUnidad.find((l) => l.id === id);
+    if (linea && !linea.producto && linea.buscarProducto.trim()) {
+      buscarProductoLineaUnidad(id, linea.buscarProducto, categoriaId);
+    }
   }
 
   function elegirProductoUnidad(id: number, producto: Producto) {
@@ -1159,12 +1195,22 @@ export default function IngresoMercaderia() {
 
                 <label>
                   Producto o corte
+                  {!l.producto && (
+                    <div className="fila-inline" style={{ marginBottom: "0.4rem" }}>
+                      <SelectorCategoria
+                        categorias={categorias}
+                        value={l.categoriaId}
+                        onChange={(v) => cambiarCategoriaLineaKilo(l.id, v)}
+                        etiquetaTodas="Todas las categorías"
+                      />
+                    </div>
+                  )}
                   <div className="buscador-producto">
                     <input
                       type="text"
                       placeholder="Buscar por PLU o nombre..."
                       value={l.producto ? l.producto.descripcion : l.buscarProducto}
-                      onChange={(e) => buscarProductoLineaKilo(l.id, e.target.value)}
+                      onChange={(e) => buscarProductoLineaKilo(l.id, e.target.value, l.categoriaId)}
                     />
                     {!l.producto && l.buscarProducto.trim() && (
                       <div className="resultados-busqueda">
@@ -1375,12 +1421,22 @@ export default function IngresoMercaderia() {
                   return (
                     <tr key={l.id}>
                       <td>
+                        {!l.producto && (
+                          <div className="fila-inline" style={{ marginBottom: "0.4rem" }}>
+                            <SelectorCategoria
+                              categorias={categorias}
+                              value={l.categoriaId}
+                              onChange={(v) => cambiarCategoriaLineaUnidad(l.id, v)}
+                              etiquetaTodas="Todas las categorías"
+                            />
+                          </div>
+                        )}
                         <div className="buscador-producto">
                           <input
                             type="text"
                             placeholder="Buscar por PLU o nombre..."
                             value={l.producto ? l.producto.descripcion : l.buscarProducto}
-                            onChange={(e) => buscarProductoLineaUnidad(l.id, e.target.value)}
+                            onChange={(e) => buscarProductoLineaUnidad(l.id, e.target.value, l.categoriaId)}
                           />
                           {!l.producto && l.buscarProducto.trim() && (
                             <div className="resultados-busqueda">

@@ -429,6 +429,23 @@ export interface FilaImportacionCosto {
   error: string | null;
 }
 
+export interface ItemComboParseado {
+  textoOriginal: string;
+  cantidad: number;
+  unidad: "kg" | "unidad";
+  productoId: number | null;
+  productoDescripcion: string | null;
+}
+
+export interface LineaComboParseada {
+  linea: number;
+  textoOriginal: string;
+  nombre: string | null;
+  precio: number | null;
+  items: ItemComboParseado[];
+  error: string | null;
+}
+
 export interface ProductoConStock extends Producto {
   bajoStock: boolean;
 }
@@ -1487,6 +1504,13 @@ export const api = {
         filas: FilaImportacionCosto[];
       }>(res);
     },
+    // Combos: carga rápida pegando texto (ver server/lib/combosTexto.ts) —
+    // mismo patrón previsualizar/confirmar.
+    importarTextoCombos: (texto: string, confirmar: boolean) =>
+      post<{ previsualizacion: boolean; creados?: number; lineas: LineaComboParseada[] }>("/api/productos/combos/importar-texto", {
+        texto,
+        confirmar,
+      }),
   },
   precios: {
     cambiarIndividual: (data: {

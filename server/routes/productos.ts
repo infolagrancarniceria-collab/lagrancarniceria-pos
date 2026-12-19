@@ -8,6 +8,7 @@ import { verificarClaveConLimite } from "../lib/clave";
 import { sincronizarCatalogoConWeb } from "../lib/syncWeb";
 import { calcularProximoPlu } from "../lib/proximoPlu";
 import { calcularMargen, calcularMargenReal } from "../lib/margen";
+import { parsearTextoCombos } from "../lib/combosTexto";
 
 export const productosRouter = Router();
 
@@ -1001,4 +1002,70 @@ productosRouter.post("/importar-costos-csv", upload.single("archivo"), async (re
   );
 
   res.json({ previsualizacion: false, filas, actualizados: filasValidas.length });
+});
+
+// --- Combos: carga rápida pegando texto (ver server/lib/combosTexto.ts) ---
+//
+// A pedido del usuario, para crear varios combos de una vez en vez de
+// repetir el formulario de ProductoForm uno por uno. Mismo patrón
+// "previsualizar → confirmar" ya usado en el resto del sistema (CSV de
+// productos, CSV de costos, importador de cámara): nunca adivina un
+// producto que no calce exacto con el catálogo.
+const CODIGO_CATEGORIA_COMBOS = "90";
+
+productosRouter.post("/combos/importar-texto", async (req, res) => {
+  const parsed = z.object({ texto: z.string(), confirmar: z.boolean().optional() }).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0].message });
+  }
+  const { texto, confirmar } = parsed.data;
+
+  const lineas = await parsearTextoCombos(texto);
+
+  if (!confirmar) {
+    return res.json({ previsualizacion: true, lineas });
+  }
+
+  const lineasValidas = lineas.filter((l) => !l.error && l.nombre && l.precio != null);
+  if (lineasValidas.length === 0) {
+    return res.json({ previsualizacion: false, lineas, creados: 0 });
+  }
+
+  let categoria = await prisma.categoria.findUnique({ where: { codigo: CODIGO_CATEGORIA_COMBOS } });
+  if (!categoria) {
+    categoria = await prisma.categoria.create({ data: { codigo: CODIGO_CATEGORIA_COMBOS, nombre: "Combos", nivel: 1 } });
+  }
+
+  // calcularProximoPlu mira la base de datos, así que para varios combos
+  // del mismo lote se incrementa localmente a partir de ahí — si no, los
+  // combos 2, 3, etc. del mismo pegado de texto chocarían con el mismo PLU
+  // (ninguno todavía insertado cuando se calcula para el primero).
+  let proximoPluNumerico = Number(await calcularProximoPlu());
+
+  let creados = 0;
+  for (const linea of lineasValidas) {
+    const plu = String(proximoPluNumerico);
+    const combo = await prisma.producto.create({
+      data: {
+        plu,
+        descripcion: linea.nombre!,
+        categoriaId: categoria.id,
+        precio: linea.precio!,
+        flagBalanza: "NORMAL",
+        esCombo: true,
+        stockActual: 0,
+      },
+    });
+    for (const item of linea.items) {
+      await prisma.comboComponente.create({
+        data: { comboProductoId: combo.id, componenteProductoId: item.productoId!, cantidad: item.cantidad },
+      });
+    }
+    await regenerarDescripcionCombo(combo.id);
+    proximoPluNumerico += 1;
+    creados += 1;
+  }
+
+  void sincronizarCatalogoConWeb();
+  res.json({ previsualizacion: false, lineas, creados });
 });
