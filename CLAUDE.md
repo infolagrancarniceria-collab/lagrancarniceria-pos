@@ -3671,3 +3671,53 @@ se recrearon desde cero con `npm install` + `cp .env.example .env` +
 `npx prisma migrate deploy` antes de poder seguir trabajando, confirmando
 de paso que las 27 migraciones anteriores siguen aplicándose limpias en
 una instalación nueva.
+
+## Costo de referencia: vista previa en vivo del margen, y panel flotante
+El usuario reportó, probando "Costo de referencia" (ver más arriba, en la
+sección del mismo nombre): "necesito ver como se mueven los márgenes en
+tiempo real. Ahora mismo hice una corrección o un cambio en el costo, y no
+se modifica". Dos problemas reales encontrados en `ProductoForm.tsx`:
+
+1. **Sin vista previa en vivo**: el margen mostrado arriba (`margenActual`/
+   `margenNuevo`) solo dependía del producto ya guardado en el servidor y
+   del precio nuevo — nunca del valor que se estaba escribiendo en el campo
+   "Costo de referencia", así que escribir ahí no movía nada hasta guardar.
+   **Arreglado** agregando el cálculo en el propio frontend (mismo criterio
+   que usa el servidor para "costo efectivo": el costo real de una compra
+   manda siempre que exista, el de referencia solo es respaldo) — nueva
+   insignia "Con el costo de referencia nuevo" que aparece mientras se
+   escribe, antes de guardar. Si ya existe una compra real registrada, se
+   avisa aparte que lo escrito ahí no va a cambiar el margen (se guarda
+   igual, por si esa compra deja de ser la más reciente más adelante).
+2. **No se actualizaba después de guardar**: al guardar el formulario
+   completo (que incluye el costo de referencia), la tarjeta de margen de
+   arriba seguía mostrando el costo/margen viejo hasta recargar la página
+   entera — `guardar()` nunca volvía a pedir el producto actualizado tras el
+   `PUT`. **Arreglado** pidiendo el producto de nuevo (`api.productos.
+   obtener`) y actualizando el estado `productoActual` apenas se guarda,
+   para traer `costoEfectivo`/`costoEsEstimado` ya recalculados por el
+   servidor sin recargar nada.
+
+**Ventana flotante**: a pedido del usuario ("es mejor que esto aparezca
+como una 'ventana flotante' para poder apreciar mejor el cambio de
+precios, costos y/o márgenes sin tener que estar buscando en qué pantalla
+está"), la tarjeta de precio/costo/margen (la de arriba, con "Cambiar
+precio" — no la de stock, que se queda donde estaba) pasó a ser un panel
+fijo en pantalla (`position: fixed`, clase nueva `.panel-margen-flotante`
+en `web/src/styles.css`) en la esquina inferior derecha — misma idea que
+ya usan los toasts (`.zona-toasts`, esquina superior derecha), en la
+esquina opuesta para no superponerse. Z-index menor al de los modales
+bloqueantes (`.modal-fondo`, 100) para que una confirmación con clave de
+supervisor o una alerta lo sigan tapando con normalidad.
+
+Probado de punta a punta con Playwright contra el servidor real, con
+"Longaniza Tradicional" (producto de prueba): sin costo registrado
+muestra "Sin costo registrado"; escribir un costo de referencia (5.500)
+sin guardar muestra en vivo la insignia "Con el costo de referencia
+nuevo" con el margen correcto (-8,33%, calzando con el cálculo manual);
+guardar actualiza el panel al toque sin recargar ("Costo: $5.500
+(estimado)", "Margen actual -8,33%"); recargar la página completa
+confirma que quedó guardado en el servidor, no solo en memoria; y
+scrollear hasta el final de una pantalla larga confirma que el panel
+sigue visible en el mismo lugar (no se mueve con el contenido) — datos de
+prueba revertidos después (costo de referencia vuelto a vacío).

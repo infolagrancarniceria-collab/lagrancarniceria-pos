@@ -577,6 +577,24 @@ select {
   margin-top: 0;
 }
 
+/* Panel flotante con precio/costo/margen, en ProductoForm — a pedido del
+   usuario, para poder ver cómo se mueve el margen mientras se edita el
+   costo de referencia u otros campos más abajo en el formulario, sin tener
+   que volver a subir para mirarlo. Igual que los toasts (.zona-toasts), pero
+   en la esquina opuesta (abajo a la derecha) para no superponerse, y con un
+   z-index menor al de los modales bloqueantes (.modal-fondo, 100) — una
+   confirmación con clave de supervisor o una alerta siguen tapándolo. */
+.panel-margen-flotante {
+  position: fixed;
+  bottom: 1.2rem;
+  right: 1.4rem;
+  width: min(360px, calc(100vw - 2.8rem));
+  max-height: calc(100vh - 2.4rem);
+  overflow-y: auto;
+  margin-bottom: 0;
+  z-index: 90;
+}
+
 /* Punto de venta: pantalla que se usa de pie en el mesón — letra y botones
    más grandes que el resto del sistema, para tocar/leer rápido. Los títulos,
    márgenes y el padding de las tarjetas se achican bastante más que en el

@@ -193,6 +193,13 @@ export default function ProductoForm() {
         navigate(`/productos/${creado.id}`);
       } else {
         await api.productos.actualizar(Number(id), datosComunes);
+        // Vuelve a pedir el producto (no solo guarda lo recién mandado) para
+        // traer costoEfectivo/costoEsEstimado ya recalculados por el
+        // servidor — sin esto, la tarjeta de margen de arriba se quedaba
+        // mostrando el costo/margen viejo hasta recargar la página entera,
+        // aunque el costo de referencia sí se hubiera guardado bien.
+        const actualizado = await api.productos.obtener(Number(id));
+        setProductoActual(actualizado);
         setMensaje("Datos del producto guardados");
         mostrarToast("Cambios guardados", `${datosComunes.descripcion} se actualizó.`);
       }
@@ -238,6 +245,28 @@ export default function ProductoForm() {
       ? calcularMargen(Number(precioNuevo), productoActual.costoEfectivo)
       : null;
 
+  // Vista previa en vivo del margen mientras se escribe un costo de
+  // referencia nuevo, ANTES de guardar — mismo criterio que usa el
+  // servidor para "costo efectivo" (calcularCostoEfectivo en
+  // server/routes/productos.ts): el costo real (ultimoCosto) manda
+  // siempre que exista, el de referencia solo cuenta como respaldo. Por
+  // eso, si ya hay una compra real registrada, escribir acá no mueve el
+  // margen — se avisa aparte en vez de mostrar una vista previa que en
+  // los hechos no se aplicaría.
+  const costoReferenciaFormulario = form.costoReferencia ? Number(form.costoReferencia) : null;
+  const costoEfectivoConFormulario = productoActual
+    ? productoActual.ultimoCosto ?? costoReferenciaFormulario
+    : null;
+  const costoCambio = productoActual != null && costoEfectivoConFormulario !== productoActual.costoEfectivo;
+  const margenConCostoNuevo =
+    productoActual && costoCambio && costoEfectivoConFormulario
+      ? calcularMargen(productoActual.precio, costoEfectivoConFormulario)
+      : null;
+  const costoReferenciaSinEfecto =
+    productoActual != null &&
+    productoActual.ultimoCosto != null &&
+    costoReferenciaFormulario !== (productoActual.costoReferencia ?? null);
+
   return (
     <div>
       <h1>{esNuevo ? "Nuevo producto" : `Editar producto: ${productoActual?.descripcion ?? ""}`}</h1>
@@ -245,33 +274,52 @@ export default function ProductoForm() {
       {mensaje && <p className="exito">{mensaje}</p>}
 
       {!esNuevo && productoActual && (
-        <div className="tarjeta cambio-precio">
+        <div className="tarjeta cambio-precio panel-margen-flotante">
           <h2>Precio actual: {formatoCLP(productoActual.precio)}</h2>
-          {productoActual.costoEfectivo == null ? (
+          {productoActual.costoEfectivo == null && margenConCostoNuevo == null && (
             <p className="ayuda">
               Sin costo registrado — registra una entrada de compra para este producto en Inventario, o escribe un
               costo de referencia más abajo, para ver el margen (%).
             </p>
-          ) : (
-            <div>
-              <p className="ayuda">
-                Costo: {formatoCLP(productoActual.costoEfectivo)}
-                {productoActual.costoEsEstimado && " (estimado — sin ninguna compra real registrada todavía)"}
-              </p>
-              <div className="fila-inline">
-                <span className={`margen-destacado ${margenActual! < 0 ? "margen-negativo" : ""}`}>
-                  <span className="margen-etiqueta">Margen actual</span> {margenActual?.toFixed(2)}%
+          )}
+          {productoActual.costoEfectivo != null && (
+            <p className="ayuda">
+              Costo: {formatoCLP(productoActual.costoEfectivo)}
+              {productoActual.costoEsEstimado && " (estimado — sin ninguna compra real registrada todavía)"}
+            </p>
+          )}
+          {(margenActual != null || margenNuevo != null || margenConCostoNuevo != null) && (
+            <div className="fila-inline">
+              {margenActual != null && (
+                <span className={`margen-destacado ${margenActual < 0 ? "margen-negativo" : ""}`}>
+                  <span className="margen-etiqueta">Margen actual</span> {margenActual.toFixed(2)}%
                 </span>
-                {margenNuevo != null && (
-                  <>
-                    →
-                    <span className={`margen-destacado ${margenNuevo < 0 ? "margen-negativo" : ""}`}>
-                      <span className="margen-etiqueta">Con el precio nuevo</span> {margenNuevo.toFixed(2)}%
-                    </span>
-                  </>
-                )}
-              </div>
+              )}
+              {margenNuevo != null && (
+                <>
+                  →
+                  <span className={`margen-destacado ${margenNuevo < 0 ? "margen-negativo" : ""}`}>
+                    <span className="margen-etiqueta">Con el precio nuevo</span> {margenNuevo.toFixed(2)}%
+                  </span>
+                </>
+              )}
+              {margenConCostoNuevo != null && (
+                <>
+                  →
+                  <span className={`margen-destacado ${margenConCostoNuevo < 0 ? "margen-negativo" : ""}`}>
+                    <span className="margen-etiqueta">Con el costo de referencia nuevo</span>{" "}
+                    {margenConCostoNuevo.toFixed(2)}%
+                  </span>
+                </>
+              )}
             </div>
+          )}
+          {costoReferenciaSinEfecto && (
+            <p className="ayuda">
+              Ese costo de referencia no cambia el margen de arriba mientras siga existiendo una compra real
+              registrada ({formatoCLP(productoActual.ultimoCosto!)}) — igual se guarda, por si en algún momento esa
+              compra deja de ser la más reciente.
+            </p>
           )}
           <form onSubmit={cambiarPrecio} onKeyDown={manejarEnterComoTab} className="fila-inline">
             <input
@@ -409,7 +457,8 @@ export default function ProductoForm() {
           />
           <span className="ayuda">
             Solo se usa para calcular el margen mientras no haya ninguna compra real registrada en Inventario o
-            Cámara — apenas se registre una, esa manda por sobre este valor.
+            Cámara — apenas se registre una, esa manda por sobre este valor. El margen de arriba se actualiza solo
+            mientras escribes, antes de guardar.
           </span>
         </label>
         <label>
