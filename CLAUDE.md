@@ -286,16 +286,52 @@ Todo corre **local**, en el PC de la carnicería, sin depender de internet:
    100% con el usuario (documentadas arriba): el mapeo Pesable→KGM /
    Importe→PCS, y si Dates/LabelFormats/TargetWeights deberían ser
    configurables en vez de fijos — ambas fáciles de ajustar si se
-   confirma lo contrario. **Pendiente la prueba real** contra las
-   balanzas físicas del local (todo lo anterior se probó contra una
-   balanza falsa simulada, replicando el protocolo capturado).
+   confirma lo contrario.
+
+   **Bug real encontrado (probado contra las balanzas físicas):** un PLU
+   recién creado (ej. "Aletilla") no se podía teclear en la balanza aunque
+   "Actualizar balanza" mostrara éxito. Causa: la captura de red que se usó
+   para armar el mensaje fue de Gexus actualizando un catálogo YA cargado
+   (200 productos existentes), nunca de agregar un PLU nuevo — así que
+   `ActionCode="Update"` probablemente solo refresca un ítem que la balanza
+   ya tiene, sin crear uno nuevo (la balanza responde OK igual, aunque no
+   haga nada). Arreglo: `actualizarBalanzas` ahora manda el catálogo dos
+   veces por balanza — primero con `ActionCode="Add"` (best-effort, para
+   crear los PLU que falten) y después con `ActionCode="Update"` de
+   siempre (para que todos, nuevos y viejos, queden con precio/nombre al
+   día). ~~**Pendiente confirmar con el usuario** que "Add" sí crea el PLU
+   en la balanza física (probado con PLU 1028 y el PLU de Aletilla).~~
+
+   **Segundo bug real, más serio (reportado por el usuario en producción):**
+   PLU nuevos creados desde el POS (ej. PLU 2020 "Pollo Entero 1", PLU 1029
+   "Lomo Vetado de Cerdo") tirando "error de conexión con el servidor" en
+   la pantalla de la balanza misma al intentar pesarlos/venderlos — o sea,
+   la pasada "Add" de arriba no estaba dejando un registro realmente
+   vendible, aunque "Actualizar balanza" mostrara "OK". Causa encontrada:
+   dentro de `construirItem`, el sub-elemento `<ItemPrices>` mandaba
+   siempre `Action="Update"`, **incluso en la pasada "Add"** — es decir,
+   para un PLU que todavía no existe, se le pedía a la balanza "actualiza
+   el precio de este ítem" en vez de "créale un precio a este ítem", lo
+   que probablemente dejaba el ítem creado sin un precio válido asociado
+   (de ahí el error al venderlo — la balanza no tiene con qué calcular el
+   total). Arreglo: `construirItem` ahora recibe el `ActionCode` de la
+   pasada y usa `Action="Create"` en `<ItemPrices>` solo durante la pasada
+   "Add"; la pasada "Update" (la única confirmada carácter-por-carácter
+   contra tráfico real de Gexus) queda exactamente igual que antes, sin
+   tocar el patrón ya validado. **Pendiente confirmar con el usuario que
+   esto resuelve PLU 2020 y 1029** — sigue siendo una hipótesis (no hay
+   documentación oficial del protocolo Mettler Toledo a mano, solo la
+   captura de red original), así que si el error persiste después de este
+   cambio, el siguiente sospechoso es `TargetWeights`/`LabelFormats`
+   fijos en vez de configurables (ver hipótesis sin confirmar más arriba).
 5. **Caja / punto de venta** — listo (apertura con fondo fijo, punto de venta con carrito y pagos combinados efectivo/tarjeta/crédito, anulación de ítems y cancelación de venta completa siempre con clave de supervisor + nombre de quien autoriza + motivo, cierre con reporte X/Z y diferencia de efectivo). Crédito (fiado) agregado luego a pedido del usuario — ver "Decisiones tomadas en el módulo de caja" para el detalle (solo pide nombre del cliente, pantalla aparte de "Créditos pendientes" para cobrar después). También "Buscar venta" (por fecha o N° de venta, con opción de anular ahí mismo una venta ya pagada — devuelve el stock, ver "Anular una venta ya confirmada" más abajo), "Anulaciones" (historial de productos anulados/ventas canceladas, antes o después de pagar) y "Revisiones" (productos con stock negativo pendientes de ajustar). Cada venta confirmada genera automáticamente movimientos de inventario (motivo "venta") — no bloquea por falta de stock, se corrige después con un ajuste manual si queda negativo.
 6. **Asistente de IA** — listo y **confirmado funcionando con una clave de API real** por el usuario. Ver "Decisiones tomadas en el asistente de IA" más abajo.
 7. **Gastos generales** — listo: registro de gastos del negocio (sueldos, luz, agua, etc., separado de las compras de mercadería) con resumen por categoría y total por rango de fechas. Ver "Módulo de gastos generales" más abajo.
 8. **Despachos a domicilio** — listo: comunas con costo de envío fijo, marcar una venta como despacho (suma el costo al total), y reporte por comuna. Ver "Módulo de despachos a domicilio" más abajo.
 9. **Cámara frigorífica** — listo (las 7 etapas: entrada de cajas con etiqueta impresa, salida con aviso FIFO y venta por mayor, inventario por escaneo con conciliación de faltantes, importador del sistema anterior, modo sin conexión del celular, y pruebas de punta a punta de todo junto). Ver "Módulo de cámara frigorífica" más abajo para el detalle completo. **Pendiente:** prueba con la impresora Gainscha real y confirmación del usuario usando el flujo completo con datos y hardware reales del local.
 10. **Sincronización con la página web** — listo (catálogo/comunas/opciones de corte hacia lagrancarniceria.com, y pedidos web hacia el panel "Pedidos web"). Ver "Sincronización con la página web (lagrancarniceria.com)" más abajo. **Pendiente:** el usuario todavía no cargó el catálogo real completo (falta confirmar los PLU de Pollo y de algunos productos de Artesanales — ver esa sección) ni configuró la sync desde una instalación real (todo probado contra `dev.db` local).
-11. **Packs** — listo: combos de varios productos a un precio fijo (un pack es un producto más, con su propia "receta" de componentes), creación manual o pegando texto (sin IA), venta en Punto de venta sin ningún cambio ahí, y sincronización con la web automática por ser un producto más. Ver "Packs (combos de varios productos a un precio fijo)" más abajo.
+11. **Charcutería** — Fase 1 y Fase 2 listas (catálogo propio, recetas versionadas, transferencias desde carnicería, lotes con costeo/merma real, envasado, venta con FEFO, alertas de vencimiento, trazabilidad, consolidado). Fase 3 (packs) es solo diseño de esquema, sin construir. Ver "Módulo de charcutería" más abajo para el detalle completo, qué falta y las decisiones de diseño. **Pendiente:** probar contra datos e instalación reales (todo probado contra `dev.db` local + tests automatizados); no se implementó lectura en vivo de peso desde la balanza (decisión explícita del usuario, ver esa sección).
+12. **Combos vendibles en Punto de Venta + carga rápida pegando texto** — listo: el "Combo" que ya existía (`Producto.esCombo` + `ComboComponente`, antes pensado solo para cotizaciones de la web) ahora también se puede cobrar directo en el mesón, y se puede cargar varios de una vez pegando texto. Ver "Combos: venta en Punto de Venta + carga rápida pegando texto" más abajo.
 
 ## Instalador de Windows
 Armado con `electron-builder` (`npm run dist:win`, ver README para el
@@ -3511,27 +3547,15 @@ el usuario: (1) configure la sync en su instalación real con la
 quedaron fuera de la carga, y (3) corra `cargar-catalogo-real.ts
 --confirmar` una vez revisado.
 
-## Flag Balanza "Unidad" (antes "Normal"), y flecha "← Volver" que recuerda los filtros
-Tres pedidos del usuario de una vez. Antes de programar se confirmó con
-preguntas: el "Unidad" pedido es el mismo tipo que ya existía como
-"Normal" (solo cambiar la etiqueta, no crear un cuarto tipo), el EAN sigue
-con el mismo criterio de siempre (solo Normal/Unidad, no Pesable/Importe),
-y la flecha de volver debía cubrir **todas** las pantallas con filtros, no
-solo Productos.
+## Flecha "← Volver" que recuerda el filtro exacto de la pantalla anterior
+(Nota de la fusión con `main`, diciembre 2026: esta sección documentaba
+originalmente dos cambios juntos — el renombre de Flag Balanza "Normal" a
+"Unidad", y esta flecha de volver. El renombre no se portó: `main` ya
+resuelve la misma confusión con su propia etiqueta, "Normal (unidad)". La
+flecha de volver sí se mantuvo, por ser una mejora de navegación
+independiente. Ver "Fusión con la versión real del sistema (main)" más
+abajo para el detalle completo de qué se portó y qué no en esta fusión.)
 
-### Flag Balanza: "Normal" ahora se muestra como "Unidad"
-Cambio solo de **etiqueta visible** — el valor interno guardado en la base
-de datos sigue siendo `"NORMAL"` (mismo criterio en el resto del sistema:
-Caja, balanza, CSV, asistente de IA), así que no hizo falta ninguna
-migración ni tocar ninguna validación. Nueva función compartida
-`etiquetaFlagBalanza()` en `web/src/api.ts`, usada en el selector de
-ProductoForm y en la columna "Flag balanza" de la tabla de Productos (antes
-mostraba el valor crudo `NORMAL`/`PESABLE`/`IMPORTE`). El formato de
-importación CSV (columna `flag_balanza`) sigue aceptando literalmente
-`NORMAL`, `PESABLE` o `IMPORTE` — es el código del archivo, no cambia — con
-una aclaración `(Unidad)` agregada al texto de ayuda para que no confunda.
-
-### Flecha "← Volver" que recuerda el filtro exacto de la pantalla anterior
 El usuario reportó tener que rehacer el filtro de categoría en Productos
 (ej. "Vacuno") cada vez que volvía desde otra pantalla — no había ninguna
 forma de volver atrás dentro del programa (no hay barra de navegación de
@@ -3582,304 +3606,176 @@ Unidad y desaparece con Pesable; y entrar directo a
 `/caja/buscar?numeroVenta=1` ya trae el resultado cargado, sin apretar
 "Buscar" a mano.
 
-## Packs (combos de varios productos a un precio fijo)
-A pedido del usuario: "necesito que implementes... una forma más rápida de
-crear packs y cargarlos en la página" — pensaba en pegar un texto con
-precios/cantidades/productos y que se creen solos tanto en el POS como en
-la web. Antes de programar se confirmaron 4 puntos clave: vender un pack
-**sí** descuenta el stock de cada producto que lo compone; el precio es
-**fijo**, escrito a mano (no se recalcula solo si cambian los productos);
-la carga rápida se hace con un **parseo automático sin IA** (no a través
-del asistente, para no depender de la clave de Anthropic ni repetir el
-problema ya visto con la lectura de facturas); y en la web el pack se ve
-**como un producto más del catálogo**.
+## Módulo de charcutería
 
-**Diseño clave: un pack ES un Producto más** (`Producto.esPack`), no una
-entidad aparte — tiene su propio PLU, precio y aparece en el buscador de
-Caja/Punto de venta exactamente igual que cualquier producto, **sin
-ningún cambio en esas pantallas**. Esto además significa que la
-sincronización con la página web (ver "Sincronización con la página web"
-más arriba) ya lo incluye solo, sin tocar ese código ni el repositorio de
-la web para nada — un pack visible (`visibleEnWeb`) se sube como cualquier
-otro producto, con su precio y una descripción de qué incluye.
+Submarca de charcutería y ahumados artesanales (pastrami, tocino ahumado,
+longanizas, etc.), bajo la misma razón social que la carnicería pero con
+gestión propia: costos, márgenes, stock y trazabilidad separados, aunque
+comparte local, equipo y el mismo POS. La separación es de gestión, no
+legal — ver el informe de Fase 0 (en el historial de esta conversación, no
+un archivo aparte) para el contexto completo de negocio y las preguntas que
+se le hicieron al usuario antes de diseñar nada.
 
-- **`PackComponente`** (tabla nueva): la "receta" del pack — qué productos
-  lleva y cuánto de cada uno (en la misma unidad que ya use ese producto:
-  kg si es Pesable/Importe, unidades si es Normal/Unidad). Único por
-  (pack, componente). Un pack nunca lleva su propio `stockActual` (queda
-  en 0, sin usar) — lo que importa es el stock de cada componente.
-- **Vender/anular un pack expande sus componentes**
-  (`server/lib/packs.ts`, `expandirCantidadesConPacks()`, usada desde
-  `POST /ventas/:id/confirmar` y `POST /ventas/:id/cancelar` en
-  `server/routes/caja.ts`): si un ítem de la venta es un pack, no se toca
-  el stock del pack — se descuenta (o se devuelve, al anular) el stock de
-  cada componente multiplicado por cuántos packs se vendieron. Si el mismo
-  producto se vendió suelto Y además viene de un pack en la misma venta,
-  las cantidades se suman en un solo movimiento de inventario.
-- **Categoría "Packs" automática** (código "90", mismo patrón que "Sin
-  categorizar"), y PLU auto-sugerido (mismo criterio que
-  `/productos/proximo-plu`) para no tener que pensar en ninguno de los
-  dos al crear un pack rápido. Un pack no puede llevar otro pack adentro
-  (se valida al crear/editar), para no complicar la expansión de stock con
-  recursividad.
-- **`server/routes/packs.ts`** (`GET/POST/PUT/DELETE /api/packs`): crear/
-  editar a mano desde la pantalla nueva "Packs" (menú → Productos → 📦
-  Packs). El precio solo se edita en la creación — cambiarlo después pasa
-  por el mismo endpoint de siempre (`/api/precios/individual`, el que ya
-  usa Productos → editar → cambiar precio) para quedar registrado en el
-  historial, igual que cualquier producto; `descripcionCorta` se arma sola
-  a partir de los componentes si se deja vacía (ej. "Incluye: 2 Asado de
-  tira, 1 Longaniza Tradicional, 1 Carbón 5kg"), pero se puede escribir una
-  propia.
-- **Parseo de texto, sin IA** (`parsearTextoPacks()` en
-  `server/lib/packs.ts`, `POST /api/packs/importar-texto`, mismo patrón
-  "previsualizar → confirmar" ya usado en el resto del sistema): una línea
-  por pack, `Nombre del pack: producto, producto - precio`. Cada producto
-  puede llevar la cantidad **antes** ("2kg Asado de tira") o **después**
-  ("Longaniza 0.5kg"), para aceptar la forma más natural de escribirlo sin
-  obligar a un único orden — y **prueba primero si el fragmento COMPLETO ya
-  es el nombre exacto de un producto** antes de intentar separar una
-  cantidad, indispensable para no confundir un producto cuyo propio nombre
-  ya termina en un número+unidad (ej. "Carbón 5kg") con una cantidad
-  escrita aparte (bug real encontrado y corregido durante las pruebas: sin
-  este orden, "Carbón 5kg" se interpretaba como "5kg de Carbón" en vez de
-  "1 unidad de Carbón 5kg"). El precio se reconoce por el último `$` de la
-  línea, o si no hay ninguno, el último número suelto. **Nunca adivina**:
-  un producto que no calce exacto (insensible a mayúsculas) con el
-  catálogo activo deja toda la línea marcada con error, sin crear nada a
-  medias.
+**Decisiones de diseño clave** (todas confirmadas con el usuario antes de
+construir):
+- **Catálogo paralelo, no compartido**: `ItemCharcuteria` es una tabla
+  aparte de `Producto` (materia_prima/insumo/envase_etiqueta/
+  producto_elaborado/producto_terminado, ver `tipoItem`) — separación real
+  de gestión, no solo un filtro sobre el mismo catálogo. Solo el
+  `producto_terminado` vendible tiene una fila **espejo** en `Producto`
+  (`ItemCharcuteria.productoEspejoId`), para venderse por el flujo de Caja
+  existente sin tocarlo. Los SKU a granel (sin `formatoGramos`) usan
+  `flagBalanza=PESABLE` en su espejo igual que cualquier producto pesable
+  de carnicería; los de formato fijo usan `NORMAL`.
+- **Unidades de negocio** (`BusinessUnit`, seed fijo id 1=carniceria,
+  2=charcuteria): agregado a `Producto`/`MovimientoInventario`/`Venta` con
+  default 1, así que todo registro que ya existía antes de este módulo
+  quedó asignado a carnicería sin tocar ninguna fila a mano.
+- **Roles solo dentro de este módulo** (`Usuario.rol`:
+  admin/producción/caja + `hashClavePersonal` opcional) — el resto del
+  sistema sigue exactamente igual, sin roles, con la clave de supervisor
+  compartida de siempre. Asignar un rol requiere la clave de supervisor
+  (autoridad ya establecida, evita el problema de "quién es el primer
+  admin"); la clave personal de cada usuario solo se usa después para sus
+  propias acciones del día a día (ej. editar vencimiento de un lote).
+- **Convención numérica**: gramos enteros (`Int`) para todo peso del
+  módulo (igual que `itemsJson` de pedidos web), `Float` redondeado a peso
+  entero para dinero — mismo criterio que el 100% del resto del sistema,
+  a propósito, para no mezclar convenciones (SQLite tampoco tiene un
+  `numeric` real).
+- **Sin lectura en vivo de la balanza**: decisión explícita del usuario
+  ("no lo consideres... que no afecte la venta directa en el mesón ni el
+  funcionamiento interno del sistema actual"). El pesaje en lotes/envasado
+  es manual. La integración con balanza que ya existía (`server/lib/
+  balanza.ts`) es de solo escritura y quedó explícitamente excluida del
+  catálogo de charcutería (filtro `businessUnitId: 1` en `POST /api/
+  balanza/actualizar`) para no cambiar nada de su funcionamiento actual.
 
-Probado de punta a punta contra el servidor real (base de datos nueva,
-creada desde cero en este contenedor — ver nota técnica abajo): el
-importador de texto con 3 líneas (2 válidas, 1 con un producto inventado)
-creó exactamente 2 packs, con PLU y categoría "Packs" asignados solos y
-`descripcionCorta` armada sola; vender 2 unidades de un pack de 3
-componentes descontó exactamente el doble de cada uno (confirmado
-numéricamente) sin tocar el stock propio del pack; anular esa venta
-devolvió el stock exacto a los valores originales. Con Playwright contra
-las pantallas reales: crear un pack a mano desde "Packs" (buscar un
-producto, agregarlo como componente, guardar) lo deja disponible, y
-buscarlo y agregarlo en Punto de venta funciona exactamente igual que
-cualquier producto — confirmado que al confirmar esa venta se descontó
-solo el stock del componente correcto (1 unidad), sin afectar los otros
-productos.
+**Fase 1 — mínimo viable:**
+- Catálogo (`server/routes/charcuteria.ts`): CRUD de `ItemCharcuteria`,
+  crea el espejo en `Producto` al vuelo para `producto_terminado`.
+- Recetas versionadas (`server/routes/charcuteriaRecetas.ts`): siempre
+  crea una versión nueva (nunca se edita una existente, ni la activa) —
+  para que "de qué versión salió cada lote" nunca quede ambiguo. Crear una
+  nueva desactiva automáticamente la anterior.
+- Transferencias internas (`server/routes/charcuteriaTransferencias.ts`):
+  precio configurable por ítem con historial (`PrecioTransferencia`, nunca
+  costo cero). Default: precio de venta neto vigente del producto de
+  origen; si ese no sirve (0, o el producto no se vende directo al
+  público), cae al costo de la última compra registrada; si tampoco hay
+  ninguna, al costo de referencia ya cargado en el ítem destino; si nada
+  de eso existe, se exige ingresarlo a mano. `TransferenciaInterna.
+  cantidad` viaja en kg (mismo criterio que el stock de carnicería, de
+  donde sale) y se convierte a gramos enteros al sumar el stock de
+  destino.
+- Lotes de producción (`server/routes/charcuteriaLotes.ts`): mismo patrón
+  que el módulo de Cámara Frigorífica (cabecera + registro de consumo +
+  cierre con cálculo real, correcciones auditadas aparte —
+  `LoteVencimientoCambio` nunca sobrescribe en silencio, mismo principio
+  que `CorreccionLoteCamara`). Código autogenerado `CH-AAMMDD-NN` (NN
+  reinicia cada día). Costo total = insumos consumidos (a su costo
+  congelado al momento, no el actual) + mano de obra imputada + envases/
+  etiquetas + otros costos manuales — recalculado (`recalcularCostoLote`)
+  cada vez que algo lo afecta (agregar insumo, cerrar, envasar). Merma
+  real = `(1 - pesoSalidaKg/pesoEntradaKg) * 100`; merma esperada se copia
+  de `receta.rendimientoEsperadoPct` al crear el lote. Editar el
+  vencimiento requiere rol admin + clave personal.
+- Envasado (`server/routes/charcuteriaEnvasado.ts`): fracciona el peso a
+  granel del lote en unidades de un SKU de formato fijo, descuenta envase/
+  etiqueta, suma `StockLoteSku` (saldo **por lote**, no agregado — necesario
+  para vencimiento y FEFO). **Solo soporta SKU de formato fijo** — un SKU a
+  granel (sin `formatoGramos`) no pasa por Envasado/`StockLoteSku`, queda
+  fuera de este flujo (limitación conocida, ver "Qué falta" más abajo).
+- Reporte de costo y margen por SKU y lote (`GET /api/charcuteria/
+  reportes/costo-margen`) — nada se guarda, todo se calcula al vuelo a
+  partir de `LoteProduccion.costoTotal` y el precio vigente del espejo,
+  reusando `calcularMargen`/`calcularMargenReal` (`server/lib/margen.ts`,
+  IVA 19%, mismas fórmulas que el resto del sistema).
 
-**Nota técnica, no relacionada con esta funcionalidad:** este contenedor
-se reinició durante la sesión (ver el aviso de la plataforma) y perdió
-`dev.db`, `node_modules` y `.env` (nunca se suben a git, por diseño) —
-se recrearon desde cero con `npm install` + `cp .env.example .env` +
-`npx prisma migrate deploy` antes de poder seguir trabajando, confirmando
-de paso que las 27 migraciones anteriores siguen aplicándose limpias en
-una instalación nueva.
+**Fase 2 — ventas, alertas, trazabilidad:**
+- FEFO al confirmar una venta (`POST /api/caja/ventas/:id/confirmar`,
+  `server/lib/charcuteriaFefo.ts`): si el producto vendido es la fila
+  espejo de un SKU de formato fijo, elige el lote con vencimiento más
+  próximo **que alcance a cubrir solo toda la cantidad pedida** —
+  **nunca reparte una misma línea de venta entre varios lotes** (si el
+  más próximo a vencer no alcanza, salta entero al siguiente que sí
+  alcance, no completa mezclando ambos: limitación conocida y a propósito,
+  ver "Qué falta"). Excluye lotes anulados y ya vencidos — si no hay
+  stock vigente suficiente en ningún lote, la venta se rechaza (a
+  diferencia del resto de carnicería, que nunca bloquea por falta de
+  stock). Anular una venta pagada devuelve el stock al lote de origen
+  exacto (`ItemVenta.loteId`), no solo al agregado de `Producto`. La venta
+  queda etiquetada `businessUnitId=2` si cualquiera de sus productos es de
+  charcutería.
+- Alerta de "lotes por vencer" en Avisos, umbral configurable
+  (`ConfiguracionCharcuteria.umbralVencimientoDias`, default 7 — editable
+  desde el hub de Charcutería).
+- Trazabilidad (`GET /api/charcuteria/reportes/trazabilidad/lote/:id` y
+  `/trazabilidad/item/:id`, con export CSV este último): de un lote hacia
+  la transferencia que trajo su materia prima (vínculo por
+  `LoteInsumoConsumido.origenId` → la transferencia **más reciente** de
+  ese ítem al momento de consumirlo, no una asignación exacta por partida
+  — no hay un sistema de lotes de compra para materia prima, es una
+  referencia documental), y de una materia prima hacia los lotes y ventas
+  que la usaron.
+- Reporte consolidado (`GET /api/charcuteria/reportes/consolidado`):
+  ventas por unidad de negocio en un rango de fechas — no reemplaza ni
+  modifica los reportes generales existentes (`Reportes.tsx`), que siguen
+  mostrando todo mezclado (carnicería + los espejos de charcutería) porque
+  comparten `Venta`/`Producto`; separar esos reportes generales por unidad
+  de negocio no se hizo (ver "Qué falta").
 
-## Costo de referencia: vista previa en vivo del margen, y panel flotante
-El usuario reportó, probando "Costo de referencia" (ver más arriba, en la
-sección del mismo nombre): "necesito ver como se mueven los márgenes en
-tiempo real. Ahora mismo hice una corrección o un cambio en el costo, y no
-se modifica". Dos problemas reales encontrados en `ProductoForm.tsx`:
+**Fase 3 (packs):** solo diseño, no construido — reusaría el patrón que ya
+existe para combos de carnicería (`Producto.esCombo` + `ComboComponente`)
+casi tal cual, en vez de tablas nuevas.
 
-1. **Sin vista previa en vivo**: el margen mostrado arriba (`margenActual`/
-   `margenNuevo`) solo dependía del producto ya guardado en el servidor y
-   del precio nuevo — nunca del valor que se estaba escribiendo en el campo
-   "Costo de referencia", así que escribir ahí no movía nada hasta guardar.
-   **Arreglado** agregando el cálculo en el propio frontend (mismo criterio
-   que usa el servidor para "costo efectivo": el costo real de una compra
-   manda siempre que exista, el de referencia solo es respaldo) — nueva
-   insignia "Con el costo de referencia nuevo" que aparece mientras se
-   escribe, antes de guardar. Si ya existe una compra real registrada, se
-   avisa aparte que lo escrito ahí no va a cambiar el margen (se guarda
-   igual, por si esa compra deja de ser la más reciente más adelante).
-2. **No se actualizaba después de guardar**: al guardar el formulario
-   completo (que incluye el costo de referencia), la tarjeta de margen de
-   arriba seguía mostrando el costo/margen viejo hasta recargar la página
-   entera — `guardar()` nunca volvía a pedir el producto actualizado tras el
-   `PUT`. **Arreglado** pidiendo el producto de nuevo (`api.productos.
-   obtener`) y actualizando el estado `productoActual` apenas se guarda,
-   para traer `costoEfectivo`/`costoEsEstimado` ya recalculados por el
-   servidor sin recargar nada.
+**Frontend:** hub en `/charcuteria` (`web/src/pages/Charcuteria.tsx`) +
+pantallas de catálogo, recetas, transferencias, lotes (lista + detalle con
+registrar insumo/cerrar/envasar/editar vencimiento/anular), reporte de
+costo/margen, trazabilidad, consolidado, mi clave personal y roles. Nav
+"🥓 Charcutería" en el sidebar.
 
-**Ventana flotante**: a pedido del usuario ("es mejor que esto aparezca
-como una 'ventana flotante' para poder apreciar mejor el cambio de
-precios, costos y/o márgenes sin tener que estar buscando en qué pantalla
-está"), la tarjeta de precio/costo/margen (la de arriba, con "Cambiar
-precio" — no la de stock, que se queda donde estaba) pasó a ser un panel
-fijo en pantalla (`position: fixed`, clase nueva `.panel-margen-flotante`
-en `web/src/styles.css`) en la esquina inferior derecha — misma idea que
-ya usan los toasts (`.zona-toasts`, esquina superior derecha), en la
-esquina opuesta para no superponerse. Z-index menor al de los modales
-bloqueantes (`.modal-fondo`, 100) para que una confirmación con clave de
-supervisor o una alerta lo sigan tapando con normalidad.
+**Qué falta / limitaciones conocidas (a propósito, no por descuido):**
+- SKU a granel no pasa por Envasado/`StockLoteSku` — no tiene stock por
+  lote ni FEFO, solo el flujo genérico de `Producto.stockActual`.
+- FEFO nunca reparte una línea de venta entre dos lotes (ver arriba) — si
+  eso alguna vez hace falta de verdad, el carrito tendría que agregar el
+  mismo producto en dos líneas separadas a mano.
+- Los reportes generales existentes (Reportes.tsx, Avisos de stock bajo,
+  etc.) no distinguen carnicería de charcutería — muestran todo junto
+  porque comparten `Producto`/`Venta`. El reporte de consolidado de
+  charcutería es un endpoint nuevo aparte, no una modificación de esos.
+- Lectura en vivo de peso desde la balanza: no implementada (decisión
+  explícita del usuario).
+- Compra directa de insumos/envases (sin pasar por transferencia desde
+  carnicería) no tiene una pantalla propia — se ajusta el stock a mano
+  (`asegurarStockInsumo` en el seed es un ejemplo de ese patrón: `entrada`/
+  `compra` directo en `MovimientoCharcuteria`), no hay un formulario de
+  "Cargar factura" equivalente al de Inventario para este catálogo.
 
-Probado de punta a punta con Playwright contra el servidor real, con
-"Longaniza Tradicional" (producto de prueba): sin costo registrado
-muestra "Sin costo registrado"; escribir un costo de referencia (5.500)
-sin guardar muestra en vivo la insignia "Con el costo de referencia
-nuevo" con el margen correcto (-8,33%, calzando con el cálculo manual);
-guardar actualiza el panel al toque sin recargar ("Costo: $5.500
-(estimado)", "Margen actual -8,33%"); recargar la página completa
-confirma que quedó guardado en el servidor, no solo en memoria; y
-scrollear hasta el final de una pantalla larga confirma que el panel
-sigue visible en el mismo lugar (no se mueve con el contenido) — datos de
-prueba revertidos después (costo de referencia vuelto a vacío).
+**Probado:** contra `dev.db` local con datos reales de extremo a extremo
+(Playwright, ver el historial de esta conversación) y con tests
+automatizados (`npm test`, ver "Tests" más abajo) — **no probado contra
+una instalación real** con hardware/datos del local.
 
-## Filtro de categoría al cargar facturas, aviso de pedidos web nuevos, y reporte de ventas completo por categoría
-Cuatro pedidos del usuario de una vez. Antes de programar se preguntó en
-cuál(es) pantalla(s) debía ir el filtro de categoría (Cargar factura,
-Entrada de cámara, o ambas) — el usuario confirmó **ambas**, aclarando
-además que debía funcionar de forma genérica para cualquier categoría del
-catálogo (Vacuno era solo el ejemplo dado, pero también Cerdo, Aves/Pollo,
-Congelados, etc. — no una categoría fija escrita a mano).
+**Seed de desarrollo:** `npx tsx scripts/seed-charcuteria-dev.ts` (con el
+servidor local corriendo primero) — 3 recetas (pastrami, tocino ahumado,
+longaniza con ciruela), 2 lotes completos (costeados, con merma real y
+envasados) y una venta de prueba con FEFO. Llama a la API real para todo
+lo que tiene endpoint propio (no reimplementa la lógica), así que si algo
+de esa lógica cambia y rompe una validación, el seed también falla en vez
+de insertar datos que el sistema real nunca produciría. Idempotente.
 
-### Filtro de categoría al buscar producto, en Cargar factura y Entrada de cámara
-Antes, el buscador de producto de cada línea (por PLU o nombre) buscaba en
-todo el catálogo — con nombres parecidos en categorías distintas (ej. una
-"Costilla" de vacuno y otra de cerdo), esto obligaba a leer cada resultado
-con cuidado para no elegir el producto equivocado. Ahora cada línea tiene
-un selector de categoría (el mismo `SelectorCategoria` en cascada que ya
-usa el resto del sistema) **opcional**: sin elegir ninguna, busca en todo
-el catálogo igual que antes; eligiendo una (ej. "Vacuno"), el buscador de
-esa línea queda acotado a solo los productos de esa categoría y sus
-subcategorías — reutilizando el filtro `categoriaId` que `GET /api/productos`
-ya aceptaba (usado en otras pantallas como Productos e Inventario), sin
-necesitar ningún cambio en el servidor.
-
-**Es un concepto aparte de "Familia"** (la lista fija Vacuno/Cerdo/Pollo/
-Otros que ya usa Entrada de cámara) — en esa pantalla ahora conviven los
-dos filtros sin relación entre sí: "Familia" sigue siendo obligatoria y
-fija, y el nuevo filtro de categoría (jerárquico, el mismo de todo el
-catálogo) es opcional y solo para acotar la búsqueda.
-
-Probado de punta a punta contra el servidor real: con un producto
-"COSTILLA DE CERDO PRUEBA" (categoría de prueba "Cerdo") y otro "COSTILLA
-DE VACUNO PRUEBA" (categoría Vacuno), buscar "COSTILLA" sin filtro trae
-los dos en ambas pantallas; eligiendo la categoría de prueba en el
-selector de esa línea, el buscador muestra solo el producto de esa
-categoría — en Cargar factura y en Entrada de cámara — datos de prueba
-eliminados después.
-
-### Notificación flotante cuando llega un pedido web nuevo
-El usuario reportó que a veces se les pasa un pedido nuevo de la página
-web ("A veces se les pasa"). El sistema ya avisaba de situaciones
-críticas una vez al día por tipo (ver "Avisos críticos proactivos" más
-arriba), pero ese patrón no sirve para esto — un pedido nuevo es un
-evento puntual distinto cada vez, no un estado que se mantiene, así que
-se construyó un mecanismo aparte.
-
-- **`web/src/lib/pedidosWebAviso.ts`** (nuevo): guarda en `localStorage`
-  el mayor id de pedido web ya notificado (`pedidosWebUltimoIdVisto`) — en
-  cada chequeo, compara contra los pedidos pendientes actuales y notifica
-  solo los que tengan un id mayor al último visto. La primera vez que
-  corre (localStorage vacío) no notifica ningún pedido que ya estuviera
-  pendiente de antes — solo memoriza el máximo actual, para no bombardear
-  con un historial completo apenas se abre el programa por primera vez.
-- **Chequeo cada 2 minutos** (`Layout.tsx`, más seguido que los 5 minutos
-  de los avisos críticos, a propósito — un pedido nuevo conviene notarlo
-  pronto) — por cada pedido nuevo: un toast flotante (siempre) y, si el
-  navegador lo permite, una notificación nativa del sistema operativo
-  (igual que ya hacían los avisos críticos, pidiendo permiso la primera
-  vez). Se salta en "modo cámara" (la app del celular dedicada a Salida de
-  cámara, que no necesita esto).
-- **Badge en el menú**: el ítem "🛵 Pedidos web" ahora muestra la cantidad
-  de pedidos pendientes (mismo patrón ya usado para el badge de "🔔
-  Avisos").
-
-Probado con Playwright, simulando un pedido pendiente nuevo (interceptando
-la llamada a `/api/pedidos-web` y el constructor `Notification`, mismo
-patrón ya usado para probar los avisos críticos): aparece el toast "🛵
-Nuevo pedido web" con el nombre del cliente y el tipo de entrega, se
-dispara la notificación nativa, y el badge del menú muestra la cantidad
-correcta.
-
-### Reporte de % de venta por categoría, completo (sin límite de top 5/10)
-El usuario pidió ver el % de venta de **todos** los productos agrupados
-por categoría, no solo los 5/10 más vendidos que ya mostraban los
-listados existentes — para identificar qué cortes se venden más y tomar
-decisiones comerciales.
-
-Se extendió `calcularReporteVentas` (`server/routes/reportes.ts`, ya
-reutilizada por su endpoint REST y por el asistente de IA) agregando un
-campo nuevo `ventasPorCategoria`: agrupa todos los productos con ventas
-en el rango por su categoría raíz (nivel 1, calculada con una sola
-consulta a la tabla de categorías, no una por producto), con cantidad e
-ingreso por categoría y por producto, más el % que representa cada uno
-tanto dentro de su categoría como sobre el total general — sin ningún
-límite de cantidad, a diferencia de `masVendidosPorCantidad`/
-`masVendidosPorIngreso` (que se mantienen igual, para los listados
-rápidos de "más vendidos" que ya existían).
-
-En Reportes → Ventas, una sección nueva "% de venta por categoría (todos
-los productos)" muestra una tarjeta desplegable (`<details>`, mismo patrón
-ya usado en "Ver lotes ingresados" de Cámara) por categoría, con su % del
-ingreso/cantidad total y una tabla con cada producto de esa categoría
-(cantidad, % de la categoría, ingreso, % de la categoría, % del total
-general).
-
-Probado de punta a punta: con ventas de prueba reales (2 productos
-Vacuno por $15.000 y 1 producto Cerdo (x2) por $10.000, total $25.000),
-el endpoint devolvió exactamente Vacuno 60% del ingreso/50% de la
-cantidad y Cerdo 40%/50% — calzando con el cálculo manual — y la sección
-nueva en Reportes mostró las categorías desplegables correctamente (con
-el total de 30 días por defecto de la pantalla, que incluye además otras
-ventas de prueba más antiguas ya existentes en la base de datos de
-desarrollo, sin afectar la corrección del cálculo) — datos de prueba
-(ventas, productos y categoría) eliminados después.
-
-### Charcutería — pendiente, a pedido explícito del usuario
-El usuario pidió además modificar la sección de charcutería, pero aclaró
-"eso lo dejaremos para más adelante" — no se tocó nada todavía, queda
-pendiente para cuando lo pida.
-
-## Caja: el vuelto se tapaba por la impresión, y "Últimas ventas de hoy" con reimprimir
-El usuario reportó tres síntomas de golpe en Punto de venta: "ya no sale el
-historial de las últimas 3 compras", "tampoco da la posibilidad de
-re-imprimir", y "tampoco aparece cuanto vuelto dar... aparece, pero muy
-rápido y a veces no da tiempo a revisar". Antes de tocar código se
-investigó cada síntoma por separado y se confirmaron las causas con el
-usuario antes de implementar (ver preguntas abajo).
-
-### Causa real del vuelto "muy rápido" (bug real, confirmado y corregido)
-No era un bug de que el aviso de Vuelto se cerrara solo — reproducido con
-Playwright apretando Enter de verdad (no un click programático), el aviso
-se quedaba en pantalla sin ningún problema. La causa real: desde que un
-pago que cubre el total **confirma la venta sola** (ver "Sacado el margen
-del carrito... dos bugs corregidos en 'Ir a pagar'" más arriba), confirmar
-dispara la impresión del vale casi en el mismo instante en que aparece el
-aviso de Vuelto — y en un PC sin la app instalada (ej. el mesón, que se usa
-por navegador), eso abre el diálogo de impresión de Windows **encima** de
-la pantalla, tapando el aviso antes de que el cajero alcance a leerlo con
-calma.
-
-**Corregido** en `web/src/pages/PuntoDeVenta.tsx`: si el pago que se acaba
-de registrar deja vuelto que mostrar, la confirmación (y la impresión que
-dispara) se deja pendiente en un estado nuevo (`ventaPendienteTrasVuelto`)
-en vez de dispararse al toque — recién se confirma/imprime cuando el
-cajero cierra el aviso con "Entendido". Si no hay vuelto (pago exacto o con
-tarjeta/crédito), el comportamiento no cambió: se confirma e imprime
-inmediato, igual que antes.
-
-### "Últimas ventas de hoy" con botón Reimprimir (nueva sección)
-Consultado con el usuario, "el historial de las últimas 3 compras" se
-refería a una lista de las últimas ventas del día en Caja (no a un
-historial por cliente, que no existe en el sistema). Nueva sección en la
-columna derecha de Punto de Venta, debajo de Comentario: las últimas 3
-ventas confirmadas hoy (N° de venta, hora, total) con un botón
-**"Reimprimir"** por cada una — reusa exactamente el mismo mecanismo ya
-usado para imprimir la venta recién confirmada (vale oculto +
-`imprimirSilencioso`, ver `ventaParaImprimir`), sin duplicar lógica. Se
-actualiza sola al entrar a la pantalla y después de cada venta confirmada.
-Esto también resuelve el segundo síntoma ("ya no da la posibilidad de
-re-imprimir"): antes, si la impresión automática fallaba o no se notaba, la
-única forma de reimprimir era salir a "Buscar venta" y buscar la venta a
-mano — ahora hay un botón a mano sin salir de Punto de Venta, para la venta
-recién hecha o cualquiera de las dos anteriores.
-
-Probado de punta a punta con Playwright contra el servidor real (apretando
-Enter de verdad en el campo de Efectivo recibido, no un click programático,
-para reproducir el flujo real del cajero): una venta de $8.000 pagada con
-$10.000 en efectivo muestra el aviso de Vuelto ($2.000) y **se queda
-visible sin interrupciones** al menos 2 segundos (antes el diálogo de
-impresión lo habría tapado casi al toque); la venta recién se confirma e
-imprime al cerrar el aviso con "Entendido"; la sección "Últimas ventas de
-hoy" muestra la venta recién confirmada con hora y total correctos, y su
-botón "Reimprimir" dispara la impresión sin error — datos de prueba
-(venta, pago, movimiento de inventario, stock) revertidos después.
+**Tests** (`npm test`, primer framework de tests del repo — vitest +
+supertest, no existía ninguno antes): `server/__tests__/charcuteria.test.ts`
+monta el mismo Express `app` real contra una base SQLite propia
+(`server/__tests__/test.db`, migrada desde cero en cada corrida por
+`server/__tests__/setup.ts` — separada de `dev.db`). 8 casos: costeo
+(insumos + mano de obra + envase se suman correctamente; costo por unidad
+de SKU a partir de costo por kg elaborado), merma (esperada copiada de la
+receta, real calculada de los pesos), FEFO (vende del lote que vence
+antes; nunca reparte una línea; nunca vende de un lote anulado) y
+trazabilidad (lote→transferencia de origen, materia prima→lotes/ventas,
+consolidado por unidad de negocio). `server/tsconfig.json` excluye
+`__tests__` del build de producción (`dist-server`) — los tests no viajan
+dentro del instalador.

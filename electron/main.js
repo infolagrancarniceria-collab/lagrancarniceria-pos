@@ -1,7 +1,7 @@
 // Proceso principal de Electron. Se escribe en JavaScript plano (no TypeScript)
 // porque Electron ejecuta este archivo con su propio Node.js interno, sin pasar
 // por un compilador — mantenerlo simple evita configuración adicional.
-const { app, BrowserWindow, ipcMain, dialog } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 
@@ -29,6 +29,19 @@ function crearVentana(url) {
     },
   });
   ventana.loadURL(url);
+
+  // Los links a wa.me (resumen diario y ruta de despacho por WhatsApp, ver
+  // web/src/pages/Layout.tsx y PedidosWeb.tsx) deben abrir en el navegador
+  // del sistema — ahí Windows los redirige solo a la app de WhatsApp
+  // Desktop si está instalada, o a WhatsApp Web si no. Sin este handler,
+  // Electron bloquea window.open() por defecto (o abriría una ventana
+  // interna sin sentido, sin el navegador real detrás).
+  ventana.webContents.setWindowOpenHandler(({ url: urlDestino }) => {
+    if (urlDestino.startsWith("https://wa.me/")) {
+      shell.openExternal(urlDestino);
+    }
+    return { action: "deny" };
+  });
 }
 
 // Imprime el vale/etiqueta directo en una impresora, sin mostrar el diálogo
@@ -41,6 +54,18 @@ function crearVentana(url) {
 // dejarlo siempre en la predeterminada puede mandar el trabajo a la
 // impresora equivocada (o a una impresora virtual como "Microsoft Print to
 // PDF") sin ningún aviso.
+// Si la impresora configurada quedó desconectada, apagada o Windows le
+// cambió el nombre, el callback de webContents.print de más abajo a veces
+// simplemente nunca se dispara (problema conocido de Electron/Chromium con
+// impresoras que dejan de estar disponibles) — sin este tope, la promesa se
+// queda esperando para siempre y toda la pantalla que espera el resultado
+// (ver imprimirConRespaldo en web/src/lib/imprimir.ts) queda pegada
+// indefinidamente. Con el tope, si no hay respuesta a tiempo se resuelve
+// igual como si hubiera fallado, y el llamador cae solo al diálogo de
+// impresión normal (mismo respaldo que ya existe para cuando la impresión
+// silenciosa falla de otras formas).
+const TIMEOUT_IMPRESION_MS = 8000;
+
 ipcMain.handle("imprimir-silencioso", (evento, opciones) => {
   const ventana = BrowserWindow.fromWebContents(evento.sender);
   const deviceName = opciones && opciones.deviceName ? opciones.deviceName : undefined;
@@ -55,6 +80,15 @@ ipcMain.handle("imprimir-silencioso", (evento, opciones) => {
   // que antes.
   const pageSize = opciones && opciones.pageSize ? opciones.pageSize : undefined;
   return new Promise((resolve) => {
+    let resuelto = false;
+    const resolverUnaVez = (resultado) => {
+      if (resuelto) return;
+      resuelto = true;
+      resolve(resultado);
+    };
+    const idTimeout = setTimeout(() => {
+      resolverUnaVez({ exito: false, razonError: "timeout esperando respuesta de la impresora" });
+    }, TIMEOUT_IMPRESION_MS);
     ventana.webContents.print(
       {
         silent: true,
@@ -63,7 +97,8 @@ ipcMain.handle("imprimir-silencioso", (evento, opciones) => {
         ...(pageSize ? { pageSize, margins: { marginType: "none" } } : {}),
       },
       (exito, razonError) => {
-        resolve({ exito, razonError });
+        clearTimeout(idTimeout);
+        resolverUnaVez({ exito, razonError });
       }
     );
   });

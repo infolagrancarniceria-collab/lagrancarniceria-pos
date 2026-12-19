@@ -13,6 +13,8 @@ const etiquetaMedio: Record<string, string> = {
   efectivo: "Efectivo",
   tarjeta: "Tarjeta",
   credito: "Crédito",
+  transferencia: "Transferencia",
+  pedido_web: "Pedido online — pendiente de pago",
 };
 
 interface Props {
@@ -53,6 +55,11 @@ export function ValeVenta({ venta, onImprimir, onAnular }: Props) {
           {venta.fechaAnulacion ? `, ${new Date(venta.fechaAnulacion).toLocaleString("es-CL")}` : ""}
         </p>
       )}
+      {venta.pagos.some((p) => p.medio === "pedido_web" && !p.cobrado) && (
+        <p className="error">
+          <strong>PENDIENTE DE PAGO</strong> — el cliente paga al recibir, no marcar como pagado.
+        </p>
+      )}
       <h2>La Gran Carnicería</h2>
       <p>
         Venta #{venta.id} — {new Date(venta.fecha).toLocaleString("es-CL")}
@@ -64,33 +71,69 @@ export function ValeVenta({ venta, onImprimir, onAnular }: Props) {
           Despacho a {venta.comuna?.nombre ?? "—"} ({formatoCLP(venta.costoEnvio ?? 0)})
         </p>
       )}
-      <table className="tabla tabla-vale">
-        <thead>
-          <tr>
-            <th>Producto</th>
-            <th>Cant.</th>
-            <th>Precio</th>
-            <th>Subtotal</th>
-          </tr>
-        </thead>
-        <tbody>
-          {itemsActivos.map((item) => (
-            <tr key={item.id}>
-              <td>{item.producto.descripcion}</td>
-              <td>{item.cantidad}</td>
-              <td>{formatoCLP(item.precioUnitario)}</td>
-              <td>
-                {formatoCLP(item.subtotal)}
-                {item.descuentoTipo && (
-                  <div className="ayuda">
-                    desc. {item.descuentoTipo === "porcentaje" ? `${item.descuentoValor}%` : formatoCLP(item.descuentoValor ?? 0)}
-                  </div>
-                )}
-              </td>
+      {venta.canal === "mayorista" ? (
+        // Detalle completo (peso, origen, precio neto negociado y % de
+        // cobro aplicado) a pedido del usuario — es lo que se le entrega
+        // impreso al cliente mayorista, no solo el total final como en una
+        // venta normal.
+        <table className="tabla tabla-vale">
+          <thead>
+            <tr>
+              <th>Producto</th>
+              <th>Origen</th>
+              <th>Cant.</th>
+              <th>Precio neto</th>
+              <th>% cobro</th>
+              <th>Subtotal</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {itemsActivos.map((item) => (
+              <tr key={item.id}>
+                <td>{item.producto.descripcion}</td>
+                <td>{item.cajaCamaraId != null ? `Cámara (caja #${item.cajaCamaraId})` : "Sala de venta"}</td>
+                <td>
+                  {item.cantidad} {item.producto.flagBalanza === "PESABLE" ? "kg" : "un."}
+                </td>
+                <td>{formatoCLP(item.precioNetoUnitario ?? item.precioUnitario)}</td>
+                <td>{item.porcentajeCobro != null ? `${(item.porcentajeCobro * 100).toFixed(0)}%` : "—"}</td>
+                <td>{formatoCLP(item.subtotal)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <table className="tabla tabla-vale">
+          <thead>
+            <tr>
+              <th>Producto</th>
+              <th>Cant.</th>
+              <th>Precio</th>
+              <th>Subtotal</th>
+            </tr>
+          </thead>
+          <tbody>
+            {itemsActivos.map((item) => (
+              <tr key={item.id}>
+                <td>{item.producto.descripcion}</td>
+                <td>{item.cantidad}</td>
+                <td>{formatoCLP(item.precioUnitario)}</td>
+                <td>
+                  {formatoCLP(item.subtotal)}
+                  {item.descuentoTipo && (
+                    <div className="ayuda">
+                      desc. {item.descuentoTipo === "porcentaje" ? `${item.descuentoValor}%` : formatoCLP(item.descuentoValor ?? 0)}
+                    </div>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {venta.canal === "mayorista" && (
+        <p>Total neto: {formatoCLP(itemsActivos.reduce((s, i) => s + (i.precioNetoUnitario ?? i.precioUnitario) * i.cantidad, 0))}</p>
+      )}
       {itemsAnulados.length > 0 && (
         <div className="no-imprimir">
           <h3>Productos anulados</h3>
@@ -130,7 +173,13 @@ export function ValeVenta({ venta, onImprimir, onAnular }: Props) {
         {venta.pagos.map((p) => (
           <li key={p.id}>
             {etiquetaMedio[p.medio] ?? p.medio}
-            {p.medio === "credito" ? ` (${p.clienteNombre})` : ""}: {formatoCLP(p.monto)}
+            {p.medio === "credito" || p.medio === "transferencia" ? ` (${p.clienteNombre})` : ""}: {formatoCLP(p.monto)}
+            {p.medio === "efectivo" && p.montoEntregado != null && p.montoEntregado > p.monto && (
+              <>
+                {" "}
+                — pagó con {formatoCLP(p.montoEntregado)}, vuelto {formatoCLP(p.montoEntregado - p.monto)}
+              </>
+            )}
           </li>
         ))}
         {calcularRedondeo(venta) !== 0 && (

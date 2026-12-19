@@ -26,6 +26,12 @@
   --color-oro: #a9781f;
   --color-oro-fondo: #fbf1dc;
   --color-oro-borde: #e6cd93;
+  /* Acento reservado para Caja Online (ver más abajo) — azul, para que se
+     distinga de un vistazo del vino/rojo del mesón principal. */
+  --color-online: #1f5c8a;
+  --color-online-hover: #184a6e;
+  --color-online-fondo: #e7f0f7;
+  --color-online-borde: #bcd7ea;
   --sombra-tarjeta: 0 1px 2px rgba(42, 32, 25, 0.06), 0 8px 20px -12px rgba(42, 32, 25, 0.18);
   --fuente-titulos: Georgia, Cambria, "Times New Roman", serif;
   font-size: 17px;
@@ -262,6 +268,22 @@ select {
   padding: 0.5rem 0.65rem;
   border-radius: 8px;
   font-size: 0.92rem;
+}
+
+/* Rótulo chico entre grupos del menú (Catálogo, Inventario, Reportes...) —
+   puramente visual, no cambia nada de la navegación en sí (ver Seccion en
+   Layout.tsx). Se esconde en modo compacto porque ahí no hay espacio para
+   texto, solo íconos. */
+.nav-seccion {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(251, 233, 225, 0.55);
+  padding: 0.6rem 0.65rem 0.1rem;
+}
+.sidebar-compacta .nav-seccion {
+  display: none;
 }
 
 /* "Modo caja exclusiva" (ver web/src/lib/modoCaja.ts) en el PC del mesón:
@@ -514,6 +536,9 @@ select {
 .fila-error {
   background: var(--color-error-fondo);
 }
+.fila-exito {
+  background: var(--color-exito-fondo);
+}
 .aviso-estancadas {
   border-left: 4px solid var(--color-error);
 }
@@ -631,6 +656,280 @@ select {
   padding: 0.4rem 1.3rem;
   border-radius: 10px;
   box-shadow: 0 4px 14px -6px rgba(154, 40, 25, 0.55);
+}
+
+/* Caja Online (pistolear pedidos web) — a pedido del usuario: misma
+   pantalla táctil que Punto de Venta (reusa ".punto-de-venta" para el
+   tamaño grande de letra/botones, ver más abajo), pero con acento azul en
+   vez del vino/rojo del mesón principal, para que el cajero note de un
+   vistazo en qué caja está y no las confunda. */
+.caja-online-banda {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  background: var(--color-online-fondo);
+  border: 1px solid var(--color-online-borde);
+  border-radius: 10px;
+  padding: 0.5rem 0.9rem;
+  margin-bottom: 0.5rem;
+}
+.caja-online-etiqueta {
+  font-family: var(--fuente-titulos);
+  font-weight: 700;
+  color: var(--color-online);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 0.95rem;
+  white-space: nowrap;
+}
+.caja-online .total-venta-destacado {
+  background: var(--color-online);
+  border-color: var(--color-online-hover);
+  box-shadow: 0 4px 14px -6px rgba(31, 92, 138, 0.55);
+}
+.caja-online.punto-de-venta {
+  border-top: 6px solid var(--color-online);
+  padding-top: 0.6rem;
+}
+.badge-entrega {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-weight: 700;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.95rem;
+}
+.badge-entrega-despacho {
+  background: var(--color-online-fondo);
+  color: var(--color-online);
+  border: 1px solid var(--color-online-borde);
+}
+.badge-entrega-retiro {
+  background: var(--color-exito-fondo);
+  color: var(--color-exito);
+  border: 1px solid var(--color-exito);
+}
+
+/* Ventas por canal en "Caja abierta" — a pedido del usuario, para ver de un
+   vistazo cuánto se vendió hoy en Caja Online y Venta Mayorista sin salir
+   de la pantalla ni tener que abrir Reportes. Mismo acento azul que ya usa
+   Caja Online en el resto de la app (.caja-online-banda) y verde de
+   "éxito" para Mayorista, solo para distinguirlas entre sí de un vistazo. */
+.resumen-canales {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 0.75rem 0 1.25rem;
+}
+.resumen-canal {
+  border-radius: 10px;
+  padding: 0.6rem 1.1rem;
+  min-width: 200px;
+}
+.resumen-canal-online {
+  background: var(--color-online-fondo);
+  border: 1px solid var(--color-online-borde);
+}
+.resumen-canal-mayorista {
+  background: var(--color-exito-fondo);
+  border: 1px solid var(--color-exito);
+}
+.resumen-canal-etiqueta {
+  font-family: var(--fuente-titulos);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 0.85rem;
+  display: block;
+}
+.resumen-canal-online .resumen-canal-etiqueta {
+  color: var(--color-online);
+}
+.resumen-canal-mayorista .resumen-canal-etiqueta {
+  color: var(--color-exito);
+}
+.resumen-canal-monto {
+  font-size: 1.5rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Recuadros de métrica para el cierre de caja (CerrarCaja.tsx) — a pedido
+   del usuario, para poder identificar de un vistazo qué cifras importan
+   sin leer un párrafo tras otro. Mismo patrón de tarjeta que
+   .resumen-canal, pero con 3 tonos: neutro (informativo, ej. "venta
+   total"), éxito (cuadra) y error (no cuadra / falta algo) — el tono lo
+   decide cada pantalla según si la cifra es "buena/mala" o solo
+   informativa.
+*/
+.grilla-metricas {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.75rem;
+  margin: 0.75rem 0 1.25rem;
+}
+.recuadro-metrica {
+  border-radius: 10px;
+  padding: 0.7rem 1.1rem;
+  border: 1px solid var(--color-borde);
+  background: var(--color-superficie-2);
+}
+.recuadro-metrica.exito {
+  background: var(--color-exito-fondo);
+  border-color: var(--color-exito);
+}
+.recuadro-metrica.error {
+  background: var(--color-error-fondo);
+  border-color: var(--color-error);
+}
+.recuadro-metrica-etiqueta {
+  font-family: var(--fuente-titulos);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-size: 0.78rem;
+  display: block;
+  color: var(--color-texto-suave);
+}
+.recuadro-metrica.exito .recuadro-metrica-etiqueta {
+  color: var(--color-exito);
+}
+.recuadro-metrica.error .recuadro-metrica-etiqueta {
+  color: var(--color-error);
+}
+.recuadro-metrica-valor {
+  font-size: 1.35rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: block;
+  margin-top: 0.15rem;
+}
+.recuadro-metrica-nota {
+  font-size: 0.8rem;
+  margin: 0.2rem 0 0;
+}
+
+/* Lista tipo "boleta" para Movimientos en efectivo — cada línea es
+   etiqueta a la izquierda, monto a la derecha (números alineados), en vez
+   de un párrafo tras otro, para que el cálculo paso a paso se lea de
+   arriba hacia abajo igual que en la planilla de papel. La fila final
+   ("= Efectivo esperado") se destaca aparte, no con esta clase. */
+.lista-calculo {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.5rem 0 1rem;
+}
+.lista-calculo td {
+  padding: 0.35rem 0;
+  border-bottom: 1px dashed var(--color-borde);
+}
+.lista-calculo td:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.lista-calculo tr:last-child td {
+  border-bottom: none;
+}
+.lista-calculo-total td {
+  font-size: 1.1rem;
+  font-weight: 700;
+  border-top: 2px solid var(--color-texto);
+  border-bottom: none !important;
+  padding-top: 0.5rem;
+}
+
+/* Cerrar caja (CerrarCaja.tsx), rediseño a pedido del usuario: la pantalla
+   anterior mostraba todo el detalle siempre abierto y se sentía "muy
+   cargada" — ahora el detalle completo (movimientos uno por uno, tarjetas,
+   créditos, gastos) y el desglose de "Venta total del día" por medio de
+   pago quedan plegados por defecto detrás de un botón, dejando a la vista
+   solo las cifras clave que se piden ver rápido. En la impresión SIEMPRE
+   se muestran completos sin importar si están plegados en pantalla en ese
+   momento — es el reporte de cierre, tiene que salir entero. */
+.seccion-opcional-cerrada {
+  display: none;
+}
+@media print {
+  .seccion-opcional-cerrada {
+    display: block;
+  }
+}
+.boton-desplegable {
+  display: block;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+}
+.boton-desplegable .recuadro-metrica-etiqueta {
+  display: inline;
+}
+.recuadro-metrica-desplegar {
+  float: right;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--color-primario);
+  text-transform: none;
+  letter-spacing: normal;
+}
+@media print {
+  .recuadro-metrica-desplegar {
+    display: none;
+  }
+}
+
+/* Panel de posibles causas de un descuadre (faltante/sobrante) al cerrar —
+   mismo tono "error" que ".recuadro-metrica.error", pero de ancho completo
+   para la lista de puntos y el botón de analizar con la IA. */
+.causas-descuadre {
+  border-radius: 10px;
+  padding: 1rem 1.2rem;
+  border: 1px solid var(--color-error);
+  background: var(--color-error-fondo);
+  margin: 0.75rem 0 1.25rem;
+}
+.causas-descuadre ul {
+  margin: 0.5rem 0;
+  padding-left: 1.3rem;
+}
+.causas-descuadre li {
+  margin: 0.3rem 0;
+}
+
+/* Cerrar caja impreso en hoja grande (A4) — mismo criterio que
+   ".cuadratura-caja": se ve en pantalla y se imprime tal cual, sin heredar
+   el ancho angosto de ".vale" pensado para el rollo térmico. */
+.cierre-caja-hoja {
+  max-width: none;
+}
+
+/* Informe de cierre en formato boleta (rollo térmico de 80mm), a pedido
+   del usuario para poder imprimirlo igual que el resto de los vales —
+   oculto en pantalla (se arma solo para el momento de imprimir, ver
+   imprimirInformeCierreBoleta en CerrarCaja.tsx) y visible al imprimir,
+   mismo mecanismo que ".vale-oculto-hasta-imprimir". */
+.informe-cierre-boleta {
+  display: none;
+}
+@media print {
+  .informe-cierre-boleta {
+    display: block;
+  }
+  /* Mientras se imprime la boleta angosta, el reporte en hoja grande no
+     debe salir también en el mismo trabajo de impresión. */
+  .cierre-caja-hoja.no-imprimir-boleta {
+    display: none !important;
+  }
+}
+.informe-cierre-boleta .lista-calculo td {
+  font-size: 0.85rem;
 }
 
 /* Aviso emergente del vuelto en efectivo — antes un window.alert() del
@@ -783,6 +1082,19 @@ select {
   font-size: 0.85rem;
   line-height: 1;
 }
+/* Las filas de "Nuevo precio de venta" (lápiz) y "Precio final"/Descuento
+   (🏷️) reusan .boton-chico para "Guardar/Cancelar" u "OK/Cancelar" (texto,
+   no un ícono) — el cuadrado fijo de arriba (pensado para los íconos 🏷️/✕
+   del carrito) les recortaba el texto casi entero (Chrome clipea el
+   contenido de un <button> a su caja). Se pisa acá con más especificidad
+   para que vuelvan a su tamaño normal según el texto. Comparten la clase
+   .fila-edicion-monto porque las dos filas editan un monto en pesos con el
+   mismo problema de ancho. */
+.carrito-scroll .fila-edicion-monto .boton-chico {
+  width: auto;
+  height: auto;
+  padding: 0.35rem 0.7rem;
+}
 .carrito-scroll td .fila-inline {
   gap: 0.3rem;
   margin-bottom: 0;
@@ -856,8 +1168,17 @@ select {
   opacity: 1;
   background: var(--color-superficie-2);
 }
-.fila-edicion-precio td {
+.fila-edicion-monto td {
   background: var(--color-oro-fondo);
+}
+/* El ancho genérico de .input-chico (4.5rem, pensado para descuentos de
+   pocos dígitos) dejaba cortada la cifra al escribir un precio de hasta
+   6 dígitos (ej. $100.000), más aún con el tamaño de letra agrandado de
+   Punto de venta (".punto-de-venta .tabla") — pasa igual en el precio
+   final/monto de descuento de la fila del 🏷️, no solo en el precio nuevo
+   del lápiz. */
+.fila-edicion-monto input.input-chico {
+  width: 7rem;
 }
 
 /* Margen (%) destacado — a pedido del usuario, para que salte a la vista
@@ -980,6 +1301,180 @@ select {
   font-size: 1.4rem;
 }
 
+.selector-cliente {
+  position: relative;
+  display: inline-block;
+}
+.selector-cliente-lista {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  min-width: 18rem;
+  max-height: 12rem;
+  overflow-y: auto;
+  background: var(--color-superficie);
+  border: 1px solid var(--color-borde);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  padding: 0.25rem;
+}
+.selector-cliente-opcion {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 0.4rem 0.5rem;
+  border-radius: 6px;
+  background: none;
+  border: none;
+}
+.selector-cliente-opcion:hover {
+  background: var(--color-superficie-2);
+}
+.selector-cliente-nuevo {
+  font-weight: 600;
+  color: var(--color-primario, #8a2c1f);
+}
+.selector-cliente-sin-resultados {
+  padding: 0.3rem 0.5rem;
+  margin: 0;
+}
+
+.destinos-camara {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+}
+.destino-tile {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.55rem 0.9rem;
+  background: var(--color-superficie);
+  border: 2px solid var(--destino-color, var(--color-borde));
+  border-radius: 999px;
+  font-weight: 600;
+  color: var(--destino-color, inherit);
+}
+.destino-tile:hover {
+  background: var(--color-superficie-2);
+}
+.destino-tile.activo {
+  background: var(--destino-color, var(--color-borde));
+  color: #fff;
+}
+/* Selector de tipo de gráfico (barras/torta/línea) encima de cada gráfico
+   — a pedido del usuario, para poder ver el mismo reporte de distintas
+   formas y elegir cuál (ver GraficoElegible en Graficos.tsx). Chico a
+   propósito: hay muchos gráficos en Reportes, no debe competir en tamaño
+   con el gráfico mismo. */
+.selector-tipo-grafico {
+  display: flex;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+}
+.chip-grafico {
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  border: 1.5px solid var(--color-borde);
+  background: var(--color-superficie);
+  color: var(--color-texto-suave);
+  cursor: pointer;
+}
+.chip-grafico.activo {
+  border-color: var(--color-primario);
+  background: color-mix(in srgb, var(--color-primario) 9%, var(--color-superficie));
+  color: var(--color-primario);
+}
+.grafico-barras {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+}
+.fila-barra {
+  display: grid;
+  grid-template-columns: 10rem 1fr 5.5rem;
+  align-items: center;
+  gap: 0.6rem;
+}
+.etiqueta-barra {
+  font-size: 0.85em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pista-barra {
+  background: var(--color-superficie-2);
+  border-radius: 6px;
+  height: 0.9rem;
+  overflow: hidden;
+}
+.barra {
+  height: 100%;
+  border-radius: 6px;
+}
+.valor-barra {
+  font-size: 0.85em;
+  text-align: right;
+  font-weight: 600;
+}
+
+.grafico-torta {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  flex-wrap: wrap;
+  margin: 0.75rem 0;
+}
+.torta-svg {
+  width: 11rem;
+  height: 11rem;
+  flex-shrink: 0;
+}
+.leyenda-torta {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.9em;
+}
+.leyenda-color {
+  display: inline-block;
+  width: 0.8rem;
+  height: 0.8rem;
+  border-radius: 3px;
+  margin-right: 0.4rem;
+  vertical-align: middle;
+}
+
+.grafico-linea {
+  margin: 0.75rem 0;
+}
+.linea-svg {
+  width: 100%;
+  max-width: 40rem;
+  height: auto;
+}
+
+.destino-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 0.85em;
+  white-space: nowrap;
+  background: var(--destino-color, var(--color-borde));
+  color: #fff;
+}
+
 .boton-quitar-item {
   width: 2.2rem;
   height: 2.2rem;
@@ -1000,6 +1495,41 @@ select {
   border-radius: 10px;
   padding: 1.5rem;
   margin-top: 1.5rem;
+}
+
+/* Hoja de ruta de despacho (ver RutaDespacho.tsx) — a diferencia del vale
+   de un pedido, se imprime en hoja A4 normal, así que no hereda el
+   max-width angosto de ".vale" pensado para el rollo térmico. */
+.ruta-despacho {
+  max-width: none;
+}
+/* Cuadratura de caja (ver CuadraturaCaja.tsx) — mismo motivo que la ruta de
+   despacho: se ve en pantalla y se imprime en A4, no en el rollo térmico. */
+.cuadratura-caja {
+  max-width: none;
+}
+.cuadratura-dia {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--color-borde);
+}
+.cuadratura-dia:first-of-type {
+  margin-top: 1rem;
+  padding-top: 0;
+  border-top: none;
+}
+.ruta-comuna {
+  margin-top: 1.5rem;
+}
+.ruta-parada {
+  margin: 0.75rem 0 1.25rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px dashed var(--color-borde);
+}
+@media print {
+  .ruta-parada {
+    break-inside: avoid;
+  }
 }
 
 /* Vale de la venta recién confirmada en Punto de Venta: oculto en pantalla
@@ -1194,6 +1724,19 @@ select {
   .tabla-vale td {
     padding: 0.3rem 0.25rem;
   }
+  /* El pedido web no se imprime en el rollo térmico de 80mm sino en una
+     impresora normal de hoja carta (ver imprimirPedidoWeb en
+     web/src/lib/imprimir.ts) — el tamaño de letra pensado para el ticket
+     angosto se ve minúsculo y desperdicia toda la hoja, así que se
+     restaura a un tamaño normal de página en vez del heredado de ".vale". */
+  .vale-pedido-web {
+    padding: 0;
+    font-size: 1rem;
+  }
+  .vale-pedido-web .tabla-vale th,
+  .vale-pedido-web .tabla-vale td {
+    padding: 0.5rem 0.4rem;
+  }
   /* Solo se imprime la etiqueta marcada como "imprimir-ahora" — igual que
      el prototipo original, que muestra todas las etiquetas en pantalla
      pero solo saca una a la vez por la impresora. */
@@ -1205,12 +1748,33 @@ select {
   }
   /* "Imprimir lote completo": varias etiquetas quedan marcadas
      imprimir-ahora a la vez — cada una en su propia página, para que no se
-     corten entre sí. */
-  .etiquetas-camara.imprimiendo-lote .etiqueta.imprimir-ahora {
+     corten entre sí.
+     BUG real encontrado (etiquetas descuadradas y perdidas al imprimir un
+     lote): ".etiquetas-camara" es "display: flex" para la grilla en
+     pantalla, y el salto de página forzado (page-break-after/break-after)
+     no es confiable dentro de un contenedor flex/grid — el spec de
+     fragmentación de CSS lo deja como "mejor esfuerzo", y en la práctica
+     el motor de impresión (Chromium, vía Electron) puede apretar dos o
+     más etiquetas de 100×50mm en una sola página física en vez de crear
+     una por cada una, cortando o perdiendo las que quedan después.
+     Además el salto estaba puesto en ".etiqueta" (nieto de
+     ".etiquetas-camara", metido dentro de ".etiqueta-bloque"), no en el
+     elemento que en realidad es hijo directo del contenedor — un salto
+     forzado en un descendiente que no es él mismo un ítem flex/grid
+     tampoco se propaga de forma confiable. Al imprimir un lote se cambia
+     todo a flujo de bloque normal (donde el salto de página SÍ es
+     confiable en cualquier motor) y el salto se pone en ".etiqueta-bloque"
+     — el hijo directo real — en vez de en ".etiqueta". Solo aplica
+     mientras se imprime; en pantalla sigue siendo la grilla de siempre. */
+  .etiquetas-camara.imprimiendo-lote {
+    display: block;
+  }
+  .etiquetas-camara.imprimiendo-lote .etiqueta-bloque {
+    display: block;
     break-after: page;
     page-break-after: always;
   }
-  .etiquetas-camara.imprimiendo-lote .etiqueta.imprimir-ahora:last-child {
+  .etiquetas-camara.imprimiendo-lote .etiqueta-bloque:last-child {
     break-after: auto;
     page-break-after: auto;
   }

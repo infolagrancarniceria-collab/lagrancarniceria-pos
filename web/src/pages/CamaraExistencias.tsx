@@ -7,6 +7,7 @@ import {
   FAMILIAS_CAMARA,
   PROCEDENCIAS_VACUNO,
   type CajaCamara,
+  type DestinoSalidaCamara,
   type ExistenciasCamara,
   type FamiliaCamara,
   type LoteCamara,
@@ -18,10 +19,11 @@ import { EtiquetaCamara } from "../components/EtiquetaCamara";
 import ModalConfirmarClave from "../components/ModalConfirmarClave";
 import { imprimirEtiquetaCamara, imprimirEtiquetasLoteCamara } from "../lib/imprimir";
 import { mostrarToast } from "../lib/toast";
-import { useFiltroUrl } from "../hooks/useFiltroUrl";
 import ModalAlerta from "../components/ModalAlerta";
+import { DESTINOS_CAMARA } from "../lib/destinoCamara";
 
 const MOTIVOS_ANULAR_LOTE = ["Lote de prueba", "Entrada duplicada", "Datos incorrectos"];
+const MOTIVOS_CORREGIR_LOTE = ["Peso mal ingresado", "Costo mal ingresado", "Producto equivocado", "Familia o procedencia equivocada"];
 
 function fechaHace(dias: number): string {
   const d = new Date();
@@ -68,20 +70,41 @@ export default function CamaraExistencias() {
   const [error, setError] = useState<string | null>(null);
   const [cargando, setCargando] = useState(false);
 
-  // En la URL, no en useState suelto — así "← Volver" recupera el mismo
-  // filtro al regresar a esta pantalla (ver hooks/useFiltroUrl.ts).
-  const [desde, setDesde] = useFiltroUrl("desde");
-  const [hasta, setHasta] = useFiltroUrl("hasta");
+  const [desde, setDesde] = useState("");
+  const [hasta, setHasta] = useState("");
+  // Filtros sobre lo ya cargado (no vuelven a pedir al servidor) — a pedido
+  // del usuario, para ubicar rápido un producto puntual o aislar una sola
+  // familia en un catálogo largo, en vez de tener que leer toda la tabla.
+  const [buscarProducto, setBuscarProducto] = useState("");
+  const [familiaFiltro, setFamiliaFiltro] = useState<FamiliaCamara | "">("");
 
   const [corrigiendoId, setCorrigiendoId] = useState<number | null>(null);
   const [formCorreccion, setFormCorreccion] = useState<FormularioCorreccion | null>(null);
-  const [guardandoCorreccion, setGuardandoCorreccion] = useState(false);
+  // A pedido del usuario: corregir un lote ya ingresado ahora pide
+  // autorización (igual que anular uno) — este modal se abre recién
+  // después de validar los datos del formulario (ver guardarCorreccion).
+  const [pidiendoClaveCorreccion, setPidiendoClaveCorreccion] = useState(false);
 
   const [anulandoId, setAnulandoId] = useState<number | null>(null);
 
   const [reimprimiendo, setReimprimiendo] = useState<CajaCamara[] | null>(null);
   const [imprimiendoId, setImprimiendoId] = useState<number | null>(null);
   const [imprimiendoLote, setImprimiendoLote] = useState(false);
+
+  // Resolver una caja estancada directo desde esta pantalla (ver sección más
+  // abajo) — registra una salida real igual que la pantalla dedicada
+  // (Salida de cámara), para no dejar estas cajas acumulándose sin que
+  // nadie sepa qué pasó con ellas. Un solo formulario abierto a la vez.
+  const [resolviendoId, setResolviendoId] = useState<number | null>(null);
+  const [formResolver, setFormResolver] = useState<{
+    destino: DestinoSalidaCamara;
+    pesoKg: string;
+    motivo: string;
+    mayoristaCliente: string;
+    mayoristaPrecio: string;
+    mayoristaEstadoPago: "pagado" | "pendiente";
+  } | null>(null);
+  const [guardandoResolver, setGuardandoResolver] = useState(false);
 
   async function cargar(filtro?: { desde: string; hasta: string }, e?: React.FormEvent) {
     e?.preventDefault();
@@ -113,9 +136,15 @@ export default function CamaraExistencias() {
     cargar({ desde: "", hasta: "" });
   }
 
+  const productosFiltrados = (existencias?.porProducto ?? []).filter((g) => {
+    if (familiaFiltro && g.familia !== familiaFiltro) return false;
+    if (buscarProducto.trim() && !g.producto.toLowerCase().includes(buscarProducto.trim().toLowerCase())) return false;
+    return true;
+  });
+
   // Agrupa por familia con subtotal, igual que ya lo mostraba el sistema
   // que usaba el papá del usuario.
-  const familias = [...new Set(existencias?.porProducto.map((g) => g.familia) ?? [])];
+  const familias = [...new Set(productosFiltrados.map((g) => g.familia))];
 
   const buscarProductoCorreccion = formCorreccion?.buscarProducto ?? "";
   useEffect(() => {
@@ -136,7 +165,12 @@ export default function CamaraExistencias() {
     setError(null);
   }
 
-  async function guardarCorreccion() {
+  // Valida los datos del formulario y recién ahí pide autorización (ver
+  // pidiendoClaveCorreccion más abajo) — a pedido del usuario, corregir un
+  // lote ya ingresado ahora necesita motivo + clave de supervisor, igual
+  // que anular uno. El guardado real queda en confirmarCorreccionConClave,
+  // que se llama recién al confirmar el modal de clave.
+  function guardarCorreccion() {
     if (!formCorreccion || !formCorreccion.productoSeleccionado || !usuario || corrigiendoId == null) return;
     const pesoTotalKg = Number(formCorreccion.pesoTotalKg);
     const costoNetoKg = Number(formCorreccion.costoNetoKg);
@@ -152,26 +186,27 @@ export default function CamaraExistencias() {
       setError("Elige la procedencia (Nacional, Brasil o Paraguay)");
       return;
     }
-    setGuardandoCorreccion(true);
     setError(null);
-    try {
-      await api.camara.corregirLote(corrigiendoId, {
-        productoId: formCorreccion.productoSeleccionado.id,
-        familia: formCorreccion.familia,
-        ...(formCorreccion.familia === "Vacuno" ? { procedencia: formCorreccion.procedencia as ProcedenciaCamara } : {}),
-        pesoTotalKg,
-        costoNetoKg,
-        usuarioId: usuario.id,
-      });
-      mostrarToast("Lote corregido", formCorreccion.productoSeleccionado.descripcion);
-      setCorrigiendoId(null);
-      setFormCorreccion(null);
-      await cargar();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setGuardandoCorreccion(false);
-    }
+    setPidiendoClaveCorreccion(true);
+  }
+
+  async function confirmarCorreccionConClave(usuarioAutorizaId: number, clave: string, motivo?: string) {
+    if (!formCorreccion || !formCorreccion.productoSeleccionado || corrigiendoId == null) return;
+    await api.camara.corregirLote(corrigiendoId, {
+      productoId: formCorreccion.productoSeleccionado.id,
+      familia: formCorreccion.familia,
+      ...(formCorreccion.familia === "Vacuno" ? { procedencia: formCorreccion.procedencia as ProcedenciaCamara } : {}),
+      pesoTotalKg: Number(formCorreccion.pesoTotalKg),
+      costoNetoKg: Number(formCorreccion.costoNetoKg),
+      usuarioId: usuarioAutorizaId,
+      motivo: motivo ?? "",
+      clave,
+    });
+    mostrarToast("Lote corregido", formCorreccion.productoSeleccionado.descripcion);
+    setPidiendoClaveCorreccion(false);
+    setCorrigiendoId(null);
+    setFormCorreccion(null);
+    await cargar();
   }
 
   async function reimprimirLote(loteId: number) {
@@ -218,6 +253,68 @@ export default function CamaraExistencias() {
     mostrarToast("Lote anulado", undefined, "eliminado");
     setAnulandoId(null);
     await cargar();
+  }
+
+  function abrirResolver(c: ExistenciasCamara["cajasEstancadas"][number]) {
+    setResolviendoId(c.cajaId);
+    setFormResolver({
+      destino: "sala_venta",
+      pesoKg: String(c.saldoKg),
+      motivo: "",
+      mayoristaCliente: "",
+      mayoristaPrecio: "",
+      mayoristaEstadoPago: "pendiente",
+    });
+  }
+
+  function cerrarResolver() {
+    setResolviendoId(null);
+    setFormResolver(null);
+  }
+
+  async function confirmarResolver(c: ExistenciasCamara["cajasEstancadas"][number]) {
+    if (!usuario || !formResolver) return;
+    setError(null);
+    const pesoKg = Number(formResolver.pesoKg.replace(",", "."));
+    if (!formResolver.pesoKg.trim() || Number.isNaN(pesoKg) || pesoKg <= 0) {
+      setError("El peso no es válido");
+      return;
+    }
+    if (formResolver.destino === "mayorista") {
+      const precio = Number(formResolver.mayoristaPrecio);
+      if (!formResolver.mayoristaPrecio.trim() || Number.isNaN(precio) || precio <= 0) {
+        setError("Falta el precio de la venta por mayor");
+        return;
+      }
+    }
+    setGuardandoResolver(true);
+    try {
+      await api.camara.salida(c.cajaId, {
+        destino: formResolver.destino,
+        pesoKg,
+        motivo:
+          formResolver.motivo.trim() ||
+          `Salida atrasada — caja sin movimiento desde hace ${c.diasEnCamara} días, registrada ahora al revisarla`,
+        usuarioId: usuario.id,
+        version: c.version,
+        ...(formResolver.destino === "mayorista"
+          ? {
+              mayorista: {
+                clienteNombre: formResolver.mayoristaCliente.trim() || undefined,
+                precioTotal: Number(formResolver.mayoristaPrecio),
+                estadoPago: formResolver.mayoristaEstadoPago,
+              },
+            }
+          : {}),
+      });
+      mostrarToast("Salida registrada", `Caja ${c.numero} (${c.producto}) ya no queda estancada.`);
+      cerrarResolver();
+      await cargar();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setGuardandoResolver(false);
+    }
   }
 
   if (reimprimiendo) {
@@ -313,6 +410,35 @@ export default function CamaraExistencias() {
       )}
 
       <h2>Cajas disponibles por producto</h2>
+      <div className="filtros">
+        <input
+          type="text"
+          placeholder="Buscar producto..."
+          value={buscarProducto}
+          onChange={(e) => setBuscarProducto(e.target.value)}
+          style={{ minWidth: "220px" }}
+        />
+        <select value={familiaFiltro} onChange={(e) => setFamiliaFiltro(e.target.value as FamiliaCamara | "")}>
+          <option value="">Todas las familias</option>
+          {FAMILIAS_CAMARA.map((f) => (
+            <option key={f} value={f}>
+              {f}
+            </option>
+          ))}
+        </select>
+        {(buscarProducto || familiaFiltro) && (
+          <button
+            type="button"
+            className="boton"
+            onClick={() => {
+              setBuscarProducto("");
+              setFamiliaFiltro("");
+            }}
+          >
+            Quitar filtros
+          </button>
+        )}
+      </div>
       <table className="tabla">
         <thead>
           <tr>
@@ -327,13 +453,17 @@ export default function CamaraExistencias() {
           </tr>
         </thead>
         <tbody>
-          {existencias?.porProducto.length === 0 && (
+          {productosFiltrados.length === 0 && (
             <tr>
-              <td colSpan={8}>No hay cajas disponibles en cámara.</td>
+              <td colSpan={8}>
+                {existencias?.porProducto.length === 0
+                  ? "No hay cajas disponibles en cámara."
+                  : "Ningún producto calza con el filtro."}
+              </td>
             </tr>
           )}
           {familias.map((familia) => {
-            const filas = existencias?.porProducto.filter((g) => g.familia === familia) ?? [];
+            const filas = productosFiltrados.filter((g) => g.familia === familia);
             const subtotalCajas = filas.reduce((s, g) => s + g.cajas, 0);
             const subtotalKilos = filas.reduce((s, g) => s + g.kilos, 0);
             const subtotalValorCosto = filas.reduce((s, g) => s + g.valorCosto, 0);
@@ -417,19 +547,132 @@ export default function CamaraExistencias() {
                 <th>Familia</th>
                 <th>Ingreso</th>
                 <th>Días en cámara</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
               {existencias.cajasEstancadas.map((c) => (
-                <tr key={c.cajaId}>
-                  <td>{c.numero}</td>
-                  <td>{c.producto}</td>
-                  <td>{c.familia}</td>
-                  <td>{new Date(c.fechaIngreso).toLocaleDateString("es-CL")}</td>
-                  <td>
-                    <b>{c.diasEnCamara}</b>
-                  </td>
-                </tr>
+                <Fragment key={c.cajaId}>
+                  <tr>
+                    <td>{c.numero}</td>
+                    <td>{c.producto}</td>
+                    <td>{c.familia}</td>
+                    <td>{new Date(c.fechaIngreso).toLocaleDateString("es-CL")}</td>
+                    <td>
+                      <b>{c.diasEnCamara}</b>
+                    </td>
+                    <td>
+                      {resolviendoId !== c.cajaId && (
+                        <button type="button" className="boton-chico" onClick={() => abrirResolver(c)}>
+                          Registrar salida
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                  {resolviendoId === c.cajaId && formResolver && (
+                    <tr>
+                      <td colSpan={6}>
+                        <div className="tarjeta tarjeta-mini">
+                          <p className="ayuda">
+                            Para esta caja ya no quede estancada — si en realidad se vendió/usó hace tiempo y nadie
+                            lo registró, es esto. Si no sabes qué pasó con ella de verdad, ve a pesarla y haz un
+                            conteo de inventario en vez de adivinar acá.
+                          </p>
+                          <div className="fila-inline">
+                            <label>
+                              Destino
+                              <select
+                                value={formResolver.destino}
+                                onChange={(e) =>
+                                  setFormResolver({ ...formResolver, destino: e.target.value as DestinoSalidaCamara })
+                                }
+                              >
+                                {DESTINOS_CAMARA.map((d) => (
+                                  <option key={d.valor} value={d.valor}>
+                                    {d.icono} {d.etiqueta}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label>
+                              Peso (kg)
+                              <input
+                                type="number"
+                                min="0.001"
+                                step="0.001"
+                                className="input-chico"
+                                value={formResolver.pesoKg}
+                                onChange={(e) => setFormResolver({ ...formResolver, pesoKg: e.target.value })}
+                              />
+                            </label>
+                            <label>
+                              Motivo (opcional)
+                              <input
+                                type="text"
+                                value={formResolver.motivo}
+                                onChange={(e) => setFormResolver({ ...formResolver, motivo: e.target.value })}
+                                placeholder="ej. se vendió hace 2 semanas, se me olvidó registrarla"
+                              />
+                            </label>
+                          </div>
+                          {formResolver.destino === "mayorista" && (
+                            <div className="fila-inline">
+                              <label>
+                                Cliente (opcional)
+                                <input
+                                  type="text"
+                                  value={formResolver.mayoristaCliente}
+                                  onChange={(e) =>
+                                    setFormResolver({ ...formResolver, mayoristaCliente: e.target.value })
+                                  }
+                                />
+                              </label>
+                              <label>
+                                Precio total
+                                <input
+                                  type="number"
+                                  min="1"
+                                  value={formResolver.mayoristaPrecio}
+                                  onChange={(e) =>
+                                    setFormResolver({ ...formResolver, mayoristaPrecio: e.target.value })
+                                  }
+                                />
+                              </label>
+                              <label>
+                                Estado de pago
+                                <select
+                                  value={formResolver.mayoristaEstadoPago}
+                                  onChange={(e) =>
+                                    setFormResolver({
+                                      ...formResolver,
+                                      mayoristaEstadoPago: e.target.value as "pagado" | "pendiente",
+                                    })
+                                  }
+                                >
+                                  <option value="pendiente">Pendiente</option>
+                                  <option value="pagado">Pagado</option>
+                                </select>
+                              </label>
+                            </div>
+                          )}
+                          <div className="fila-inline">
+                            <button
+                              type="button"
+                              className="boton boton-primario"
+                              disabled={guardandoResolver}
+                              onClick={() => confirmarResolver(c)}
+                            >
+                              {guardandoResolver ? "Guardando..." : "Confirmar salida"}
+                            </button>
+                            <button type="button" onClick={cerrarResolver} disabled={guardandoResolver}>
+                              Cancelar
+                            </button>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </table>
@@ -611,18 +854,12 @@ export default function CamaraExistencias() {
                 </p>
               )}
               <div className="acciones-formulario">
-                <button
-                  type="button"
-                  className="boton boton-primario"
-                  disabled={guardandoCorreccion}
-                  onClick={guardarCorreccion}
-                >
-                  {guardandoCorreccion ? "Guardando..." : "Guardar cambios"}
+                <button type="button" className="boton boton-primario" onClick={guardarCorreccion}>
+                  Guardar cambios
                 </button>
                 <button
                   type="button"
                   className="boton"
-                  disabled={guardandoCorreccion}
                   onClick={() => {
                     setCorrigiendoId(null);
                     setFormCorreccion(null);
@@ -643,6 +880,16 @@ export default function CamaraExistencias() {
           motivoOpciones={MOTIVOS_ANULAR_LOTE}
           onConfirmar={confirmarAnulacion}
           onCancelar={() => setAnulandoId(null)}
+        />
+      )}
+
+      {pidiendoClaveCorreccion && (
+        <ModalConfirmarClave
+          titulo="Corregir lote"
+          descripcion="Elige el motivo de la corrección, quién autoriza y la clave de supervisor."
+          motivoOpciones={MOTIVOS_CORREGIR_LOTE}
+          onConfirmar={confirmarCorreccionConClave}
+          onCancelar={() => setPidiendoClaveCorreccion(false)}
         />
       )}
     </div>

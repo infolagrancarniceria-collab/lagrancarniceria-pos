@@ -4,19 +4,41 @@ import { parse } from "csv-parse/sync";
 import { z } from "zod";
 import { prisma } from "../db";
 import { obtenerIdsCategoriaYDescendientes } from "../lib/categorias";
+import { verificarClaveConLimite } from "../lib/clave";
 import { sincronizarCatalogoConWeb } from "../lib/syncWeb";
+import { calcularProximoPlu } from "../lib/proximoPlu";
+import { calcularMargen, calcularMargenReal } from "../lib/margen";
 
 export const productosRouter = Router();
 
-// El costo "efectivo" para calcular margen: el real (de una compra
-// registrada) manda siempre que exista; el costo de referencia ingresado
-// a mano (Producto.costoReferencia) es solo un respaldo para cuando
-// todavía no hay ninguna compra real — así se puede ver el margen
-// reflejado mientras se junta el dato real, sin perder la prioridad de
-// este último apenas se registre.
-function calcularCostoEfectivo(ultimoCosto: number | null, costoReferencia: number | null) {
-  const costoEfectivo = ultimoCosto ?? costoReferencia ?? null;
-  const costoEsEstimado = ultimoCosto == null && costoReferencia != null;
+// El costo "efectivo" para calcular margen: el real manda siempre que
+// exista (el costo de referencia ingresado a mano es solo un respaldo
+// para cuando todavía no hay ninguna compra real). Corregido a pedido del
+// usuario — antes "el real" solo miraba las compras de "Cargar factura"
+// (MovimientoInventario), nunca las de "Ingreso a cámara" (LoteCamara), así
+// que un producto que solo entra por cámara (la mayoría de la carne
+// fresca) se quedaba con un costo viejo o nunca actualizado aunque se le
+// acabara de registrar una compra real. Ahora se usa la compra real MÁS
+// RECIENTE entre ambas fuentes, comparando su fecha — no "factura siempre
+// gana".
+function resolverCostoEfectivo(opciones: {
+  facturaCosto: number | null;
+  facturaFecha: Date | null;
+  camaraCostoKg: number | null;
+  camaraFecha: Date | null;
+  costoReferencia: number | null;
+}) {
+  const { facturaCosto, facturaFecha, camaraCostoKg, camaraFecha, costoReferencia } = opciones;
+  let costoReal: number | null = null;
+  if (facturaCosto != null && camaraCostoKg != null) {
+    costoReal = camaraFecha && facturaFecha && camaraFecha.getTime() > facturaFecha.getTime() ? camaraCostoKg : facturaCosto;
+  } else if (facturaCosto != null) {
+    costoReal = facturaCosto;
+  } else if (camaraCostoKg != null) {
+    costoReal = camaraCostoKg;
+  }
+  const costoEfectivo = costoReal ?? costoReferencia ?? null;
+  const costoEsEstimado = costoReal == null && costoReferencia != null;
   return { costoEfectivo, costoEsEstimado };
 }
 // Límite de tamaño explícito (antes no había ninguno, sin querer permitía
@@ -41,6 +63,10 @@ productosRouter.get("/", async (req, res) => {
   // forma de encontrar ni reactivar ese producto. `incluirInactivos=true`
   // (checkbox "Mostrar eliminados" en Productos) también trae los inactivos.
   const incluirInactivos = req.query.incluirInactivos === "true";
+  // Pestaña "Revisión rápida" en Productos: solo los creados al vuelo desde
+  // Caja (ver POST /api/caja/ventas/:id/items/crear-rapido), pendientes de
+  // completar.
+  const creadoRapido = req.query.creadoRapido === "true";
 
   let categoriaIds: number[] | undefined;
   if (categoriaId) {
@@ -50,6 +76,7 @@ productosRouter.get("/", async (req, res) => {
   const productos = await prisma.producto.findMany({
     where: {
       ...(incluirInactivos ? {} : { activo: true }),
+      ...(creadoRapido ? { creadoRapido: true } : {}),
       ...(categoriaIds ? { categoriaId: { in: categoriaIds } } : {}),
       ...(stockNegativo ? { stockActual: { lt: 0 } } : {}),
       ...(buscar
@@ -73,19 +100,55 @@ productosRouter.get("/", async (req, res) => {
   const compras = await prisma.movimientoInventario.findMany({
     where: { tipo: "entrada", motivo: "compra", costoUnitario: { not: null } },
     orderBy: { fecha: "desc" },
-    select: { productoId: true, costoUnitario: true },
+    select: { productoId: true, costoUnitario: true, fecha: true },
   });
-  const ultimoCostoPorProducto = new Map<number, number>();
+  // Último valor de compra (ítem 7 del pedido del usuario, Control de
+  // precios) — a diferencia de costoEfectivo (que puede caer al costo de
+  // referencia estimado si no hay ninguna compra), esto es específicamente
+  // la última compra REAL con su fecha, o null si nunca hubo una.
+  const ultimaCompraPorProducto = new Map<number, { costoUnitario: number; fecha: Date }>();
   for (const c of compras) {
-    if (!ultimoCostoPorProducto.has(c.productoId)) {
-      ultimoCostoPorProducto.set(c.productoId, c.costoUnitario!);
+    if (!ultimaCompraPorProducto.has(c.productoId)) {
+      ultimaCompraPorProducto.set(c.productoId, { costoUnitario: c.costoUnitario!, fecha: c.fecha });
+    }
+  }
+
+  // Costo de la última entrada a Cámara (LoteCamara.costoNetoKg) — un costo
+  // APARTE del de compras de Inventario (mismo criterio que GET /:id más
+  // abajo, ver su comentario). Muchos productos que se venden por mayor
+  // salen de Cámara y nunca pasan por "Cargar factura" de Inventario, así
+  // que sin esto su "último costo" quedaba vacío aunque se le acabara de
+  // registrar una entrada a Cámara con costo conocido.
+  const lotesCamara = await prisma.loteCamara.findMany({
+    orderBy: { fechaIngreso: "desc" },
+    select: { productoId: true, costoNetoKg: true, fechaIngreso: true },
+  });
+  const ultimoLoteCamaraPorProducto = new Map<number, { costoNetoKg: number; fechaIngreso: Date }>();
+  for (const l of lotesCamara) {
+    if (!ultimoLoteCamaraPorProducto.has(l.productoId)) {
+      ultimoLoteCamaraPorProducto.set(l.productoId, l);
     }
   }
 
   res.json(
     productos.map((p) => {
-      const ultimoCosto = ultimoCostoPorProducto.get(p.id) ?? null;
-      return { ...p, ultimoCosto, ...calcularCostoEfectivo(ultimoCosto, p.costoReferencia) };
+      const ultimaCompra = ultimaCompraPorProducto.get(p.id) ?? null;
+      const ultimoCosto = ultimaCompra?.costoUnitario ?? null;
+      const ultimoLoteCamara = ultimoLoteCamaraPorProducto.get(p.id) ?? null;
+      return {
+        ...p,
+        ultimoCosto,
+        ultimoCostoFecha: ultimaCompra?.fecha ?? null,
+        ultimoCostoCamaraKg: ultimoLoteCamara?.costoNetoKg ?? null,
+        ultimoCostoCamaraFecha: ultimoLoteCamara?.fechaIngreso ?? null,
+        ...resolverCostoEfectivo({
+          facturaCosto: ultimoCosto,
+          facturaFecha: ultimaCompra?.fecha ?? null,
+          camaraCostoKg: ultimoLoteCamara?.costoNetoKg ?? null,
+          camaraFecha: ultimoLoteCamara?.fechaIngreso ?? null,
+          costoReferencia: p.costoReferencia,
+        }),
+      };
     })
   );
 });
@@ -97,20 +160,19 @@ productosRouter.get("/", async (req, res) => {
 // editable en el formulario, para productos que necesiten calzar con un
 // código específico ya conocido (ej. una lista de precios en papel).
 productosRouter.get("/proximo-plu", async (_req, res) => {
-  const productos = await prisma.producto.findMany({ select: { plu: true } });
-  const maxNumerico = productos.reduce((max, p) => (/^\d+$/.test(p.plu) ? Math.max(max, Number(p.plu)) : max), 0);
-  res.json({ plu: String(maxNumerico + 1) });
+  res.json({ plu: await calcularProximoPlu() });
 });
 
-// Para la pantalla "Mejor margen" (filtrar rápido qué productos convienen
-// más para armar combos): trae, para cada producto activo con al menos una
-// compra registrada, su último costo — el margen (%) en sí se calcula en el
-// frontend con calcularMargen() (misma fórmula ya usada en la ficha de
-// producto), para no duplicar la cuenta en dos lugares. Productos sin
-// ninguna compra registrada (sin costo conocido) quedan afuera, para no
-// mostrar un margen inventado.
-productosRouter.get("/margenes", async (req, res) => {
-  const categoriaId = req.query.categoriaId ? Number(req.query.categoriaId) : undefined;
+// Compartido entre la pantalla "Mejor margen", el reporte de márgenes del
+// Asistente (ver calcularReporteMargenes más abajo) y el reporte de
+// utilidad aproximada (ver calcularReporteUtilidad en reportes.ts):
+// productos activos (de una categoría o de todo el catálogo) con su costo
+// efectivo resuelto — último costo real de compra (factura o cámara, el
+// más reciente) si existe, o el costo de referencia manual como respaldo
+// (ver resolverCostoEfectivo). Productos
+// sin ningún costo conocido quedan en `total` pero no en `conCosto`, para
+// no calcular un margen (ni una utilidad) inventada.
+export async function productosConCostoEfectivo(categoriaId?: number) {
   let categoriaIds: number[] | undefined;
   if (categoriaId) {
     categoriaIds = await obtenerIdsCategoriaYDescendientes(categoriaId);
@@ -136,46 +198,162 @@ productosRouter.get("/margenes", async (req, res) => {
     }
   }
 
-  const resultado = productos
+  // Último lote de Cámara de cada producto — corrección del mismo bug que
+  // GET /api/productos?incluirCosto=true (ver resolverCostoEfectivo):
+  // muchos productos (la mayoría de la carne fresca, justo lo que esta
+  // función alimenta a "Mejor margen") solo entran por cámara y nunca por
+  // "Cargar factura" — sin esto quedaban SIN costo conocido y por lo tanto
+  // afuera de "conCosto" por completo, aunque se les acabara de registrar
+  // una compra real.
+  const lotesCamara = await prisma.loteCamara.findMany({
+    orderBy: { fechaIngreso: "desc" },
+    select: { productoId: true, costoNetoKg: true, fechaIngreso: true },
+  });
+  const ultimoLoteCamaraPorProducto = new Map<number, { costoNetoKg: number; fechaIngreso: Date }>();
+  for (const l of lotesCamara) {
+    if (!ultimoLoteCamaraPorProducto.has(l.productoId)) {
+      ultimoLoteCamaraPorProducto.set(l.productoId, l);
+    }
+  }
+
+  const conCosto = productos
     .map((p) => {
       const ultima = ultimaCompraPorProducto.get(p.id);
       const ultimoCosto = ultima?.costoUnitario ?? null;
+      const ultimoLoteCamara = ultimoLoteCamaraPorProducto.get(p.id) ?? null;
       return {
         ...p,
         ultimoCosto,
         ultimoCostoFecha: ultima?.fecha ?? null,
-        ...calcularCostoEfectivo(ultimoCosto, p.costoReferencia),
+        ...resolverCostoEfectivo({
+          facturaCosto: ultimoCosto,
+          facturaFecha: ultima?.fecha ?? null,
+          camaraCostoKg: ultimoLoteCamara?.costoNetoKg ?? null,
+          camaraFecha: ultimoLoteCamara?.fechaIngreso ?? null,
+          costoReferencia: p.costoReferencia,
+        }),
       };
     })
-    .filter((p) => p.costoEfectivo != null);
+    .filter((p): p is typeof p & { costoEfectivo: number } => p.costoEfectivo != null);
 
-  res.json(resultado);
+  return { total: productos.length, conCosto };
+}
+
+// Para la pantalla "Mejor margen" (filtrar rápido qué productos convienen
+// más para armar combos): trae, para cada producto activo con al menos una
+// compra registrada, su último costo — el margen (%) en sí se calcula en el
+// frontend con calcularMargen() (misma fórmula ya usada en la ficha de
+// producto), para no duplicar la cuenta en dos lugares.
+productosRouter.get("/margenes", async (req, res) => {
+  const categoriaId = req.query.categoriaId ? Number(req.query.categoriaId) : undefined;
+  const { total, conCosto } = await productosConCostoEfectivo(categoriaId);
+  // Se manda "total" además de la lista — antes se perdía acá, así que la
+  // pantalla nunca pudo avisar cuántos productos quedan fuera por no tener
+  // ningún costo conocido (ver comentario de MejorMargen.tsx, que ya
+  // documentaba esta intención sin que el dato llegara desde el servidor).
+  res.json({ total, conCosto });
 });
+
+// Para el Asistente (herramienta "reporte_margenes", ver asistenteIA.ts): a
+// diferencia de "Mejor margen" (que le deja el cálculo al frontend), acá SÍ
+// se calcula el margen en el servidor, porque el Asistente no tiene
+// frontend — y se resume a lo que sirve para un análisis de negocio:
+// promedios, y los productos que más urgen revisar (margen negativo,
+// vendiendo bajo el costo; o margen bajo, con poco colchón). 20% de recargo
+// como umbral de "margen bajo" es un valor de referencia razonable para una
+// carnicería, no una regla de negocio estricta — solo para priorizar qué
+// mostrarle a la persona en el análisis.
+const UMBRAL_MARGEN_BAJO = 20;
+
+export async function calcularReporteMargenes(categoriaId?: number) {
+  const { total, conCosto } = await productosConCostoEfectivo(categoriaId);
+
+  const filas = conCosto.map((p) => ({
+    productoId: p.id,
+    plu: p.plu,
+    descripcion: p.descripcion,
+    categoria: p.categoria.nombre,
+    costo: p.costoEfectivo,
+    costoEsEstimado: p.costoEsEstimado,
+    precio: p.precio,
+    recargo: calcularMargen(p.precio, p.costoEfectivo),
+    margenReal: calcularMargenReal(p.precio, p.costoEfectivo),
+  }));
+
+  const conRecargo = filas.filter(
+    (f): f is typeof f & { recargo: number; margenReal: number } => f.recargo != null && f.margenReal != null
+  );
+  const recargoPromedio = conRecargo.length ? conRecargo.reduce((s, f) => s + f.recargo, 0) / conRecargo.length : null;
+  const margenRealPromedio = conRecargo.length
+    ? conRecargo.reduce((s, f) => s + f.margenReal, 0) / conRecargo.length
+    : null;
+
+  const resumenFila = ({ productoId, plu, descripcion, categoria, costo, precio, recargo }: (typeof conRecargo)[number]) => ({
+    productoId,
+    plu,
+    descripcion,
+    categoria,
+    costo,
+    precio,
+    recargo: Number(recargo.toFixed(1)),
+  });
+
+  const productosConMargenNegativo = conRecargo
+    .filter((f) => f.recargo < 0)
+    .sort((a, b) => a.recargo - b.recargo)
+    .slice(0, 15)
+    .map(resumenFila);
+
+  const productosConMargenBajo = conRecargo
+    .filter((f) => f.recargo >= 0 && f.recargo < UMBRAL_MARGEN_BAJO)
+    .sort((a, b) => a.recargo - b.recargo)
+    .slice(0, 15)
+    .map(resumenFila);
+
+  return {
+    cantidadProductosActivos: total,
+    cantidadConCostoConocido: filas.length,
+    cantidadSinCostoConocido: total - filas.length,
+    recargoPromedio: recargoPromedio != null ? Number(recargoPromedio.toFixed(1)) : null,
+    margenRealPromedio: margenRealPromedio != null ? Number(margenRealPromedio.toFixed(1)) : null,
+    productosConMargenNegativo,
+    productosConMargenBajo,
+  };
+}
 
 productosRouter.get("/:id", async (req, res) => {
   const producto = await prisma.producto.findUnique({
     where: { id: Number(req.params.id) },
-    include: { categoria: true },
+    include: {
+      categoria: true,
+      componentesDelCombo: { include: { componenteProducto: { include: { categoria: true } } }, orderBy: { id: "asc" } },
+    },
   });
   if (!producto) return res.status(404).json({ error: "Producto no encontrado" });
 
   // Para mostrar el margen (%) al cambiar el precio, y para el aviso de
   // "precio de compra actual / anterior" al registrar una entrada nueva: las
   // 2 compras más recientes de este producto (no hay un campo "costo" fijo
-  // en la ficha — el costo real viene del inventario).
+  // en la ficha — el costo real viene del inventario). Incluye proveedor y
+  // N° de factura — a pedido del usuario, para poder ver (y corregir, ver
+  // PUT /inventario/movimientos/:id/costo) de un vistazo cuándo y en qué
+  // factura se registró ese costo, sin tener que ir a buscarlo en Historial.
   const ultimasCompras = await prisma.movimientoInventario.findMany({
     where: { productoId: producto.id, tipo: "entrada", motivo: "compra", costoUnitario: { not: null } },
     orderBy: { fecha: "desc" },
     take: 2,
+    include: { proveedor: true },
   });
 
   // Igual, pero para el último costo neto/kg registrado en Cámara (lotes),
   // que es un costo aparte del de compras de Inventario — se usa al armar
   // una factura de cámara, para comparar contra la compra anterior de ese
-  // mismo producto en cámara específicamente.
+  // mismo producto en cámara específicamente. También con proveedor/N° de
+  // factura — se corrige desde PUT /camara/lotes/:id, con el lote completo.
   const ultimoLoteCamara = await prisma.loteCamara.findFirst({
     where: { productoId: producto.id },
     orderBy: { fechaIngreso: "desc" },
+    include: { proveedor: true },
   });
 
   const ultimoCosto = ultimasCompras[0]?.costoUnitario ?? null;
@@ -184,11 +362,23 @@ productosRouter.get("/:id", async (req, res) => {
     ...producto,
     ultimoCosto,
     ultimoCostoFecha: ultimasCompras[0]?.fecha ?? null,
+    ultimoCostoMovimientoId: ultimasCompras[0]?.id ?? null,
+    ultimoCostoNumeroFactura: ultimasCompras[0]?.numeroFactura ?? null,
+    ultimoCostoProveedor: ultimasCompras[0]?.proveedor?.nombre ?? null,
     penultimoCosto: ultimasCompras[1]?.costoUnitario ?? null,
     penultimoCostoFecha: ultimasCompras[1]?.fecha ?? null,
     ultimoCostoCamaraKg: ultimoLoteCamara?.costoNetoKg ?? null,
     ultimoCostoCamaraFecha: ultimoLoteCamara?.fechaIngreso ?? null,
-    ...calcularCostoEfectivo(ultimoCosto, producto.costoReferencia),
+    ultimoCostoCamaraLoteId: ultimoLoteCamara?.id ?? null,
+    ultimoCostoCamaraNumeroFactura: ultimoLoteCamara?.numeroFactura ?? null,
+    ultimoCostoCamaraProveedor: ultimoLoteCamara?.proveedor?.nombre ?? null,
+    ...resolverCostoEfectivo({
+      facturaCosto: ultimoCosto,
+      facturaFecha: ultimasCompras[0]?.fecha ?? null,
+      camaraCostoKg: ultimoLoteCamara?.costoNetoKg ?? null,
+      camaraFecha: ultimoLoteCamara?.fechaIngreso ?? null,
+      costoReferencia: producto.costoReferencia,
+    }),
   });
 });
 
@@ -223,6 +413,16 @@ const productoBaseSchema = z.object({
   promoPrecioUnitario: z.number().positive().optional().nullable(),
   promoGramosMinimos: z.number().int().positive().optional().nullable(),
   promoEtiqueta: z.string().trim().optional().nullable(),
+  // Peso promedio de un trozo/presa (g) — solo tiene sentido para pesables
+  // (ver comentario en schema.prisma). No se valida contra flagBalanza acá:
+  // si se deja en un producto Normal simplemente no se usa en la web.
+  pesoPromedioTrozoGramos: z.number().int().positive().optional().nullable(),
+  // Opciones de preparación por unidad, separadas por coma (ej.
+  // "Entero,Trozado,Para la parrilla") — solo tiene sentido para
+  // flagBalanza NORMAL, no se valida contra eso acá por el mismo motivo
+  // que pesoPromedioTrozoGramos arriba.
+  opcionesUnidad: z.string().trim().optional().nullable(),
+  esCombo: z.boolean().optional(),
 });
 
 function validarCodigoBarrasVsFlag(data: {
@@ -231,6 +431,13 @@ function validarCodigoBarrasVsFlag(data: {
 }): string | null {
   if (data.flagBalanza !== "NORMAL" && data.codigoBarras) {
     return "El código de barras (EAN) solo aplica a productos con Flag Balanza = Normal; los productos pesables/importe usan el código que imprime la balanza";
+  }
+  return null;
+}
+
+function validarCombo(data: { flagBalanza: string; esCombo?: boolean }): string | null {
+  if (data.esCombo && data.flagBalanza !== "NORMAL") {
+    return "Un combo siempre se cotiza como unidad — Flag Balanza debe ser Normal";
   }
   return null;
 }
@@ -244,6 +451,8 @@ productosRouter.post("/", async (req, res) => {
 
   const errorFlag = validarCodigoBarrasVsFlag(data);
   if (errorFlag) return res.status(400).json({ error: errorFlag });
+  const errorCombo = validarCombo(data);
+  if (errorCombo) return res.status(400).json({ error: errorCombo });
 
   const categoria = await prisma.categoria.findUnique({ where: { id: data.categoriaId } });
   if (!categoria) return res.status(400).json({ error: "La categoría indicada no existe" });
@@ -262,8 +471,13 @@ productosRouter.post("/", async (req, res) => {
     if (eanExistente) return res.status(409).json({ error: "Ya existe un producto con ese código de barras" });
   }
 
+  // La descripción corta de un combo se arma sola a partir de sus
+  // componentes (ver regenerarDescripcionCombo) — un combo recién creado
+  // todavía no tiene ninguno, así que nace en null, ignorando lo que haya
+  // llegado en el campo (el formulario ya lo deja de solo lectura, pero se
+  // refuerza acá para no depender solo del frontend).
   const producto = await prisma.producto.create({
-    data: { ...data, codigoBarras: data.codigoBarras || null },
+    data: { ...data, codigoBarras: data.codigoBarras || null, descripcionCorta: data.esCombo ? null : data.descripcionCorta },
     include: { categoria: true },
   });
   void sincronizarCatalogoConWeb();
@@ -287,6 +501,8 @@ productosRouter.put("/:id", async (req, res) => {
 
   const errorFlag = validarCodigoBarrasVsFlag(data);
   if (errorFlag) return res.status(400).json({ error: errorFlag });
+  const errorCombo = validarCombo(data);
+  if (errorCombo) return res.status(400).json({ error: errorCombo });
 
   const categoria = await prisma.categoria.findUnique({ where: { id: data.categoriaId } });
   if (!categoria) return res.status(400).json({ error: "La categoría indicada no existe" });
@@ -300,9 +516,20 @@ productosRouter.put("/:id", async (req, res) => {
     if (eanExistente) return res.status(409).json({ error: "Ya existe un producto con ese código de barras" });
   }
 
+  // Igual que en el create: si es combo, la descripción corta la maneja
+  // regenerarDescripcionCombo, no este endpoint — se ignora lo que venga en
+  // el campo y se deja la que ya estaba.
   const producto = await prisma.producto.update({
     where: { id },
-    data: { ...data, codigoBarras: data.codigoBarras || null },
+    data: {
+      ...data,
+      codigoBarras: data.codigoBarras || null,
+      descripcionCorta: data.esCombo ? undefined : data.descripcionCorta,
+      // Cualquier edición y guardado desde el formulario normal cuenta como
+      // "revisado" — saca al producto de la pestaña "Revisión rápida" de
+      // Productos sin necesidad de un botón aparte.
+      creadoRapido: false,
+    },
     include: { categoria: true },
   });
   void sincronizarCatalogoConWeb();
@@ -367,6 +594,88 @@ productosRouter.put("/:id/web", async (req, res) => {
   res.json(producto);
 });
 
+// --- Combos: qué productos reales trae adentro un producto "combo" ---
+//
+// La descripción corta de un combo (lo que ve el cliente en la web bajo el
+// nombre) se arma sola a partir de sus componentes, en vez de que alguien
+// la escriba a mano — así queda siempre al día apenas se cambia la
+// receta, que es justo el flujo que se espera acá (armar y reajustar
+// combos seguido).
+function formatoCantidadComponente(cantidad: number, flagBalanza: string): string {
+  return flagBalanza === "NORMAL" ? `${cantidad} un.` : `${cantidad} kg`;
+}
+
+async function regenerarDescripcionCombo(comboProductoId: number): Promise<void> {
+  const componentes = await prisma.comboComponente.findMany({
+    where: { comboProductoId },
+    include: { componenteProducto: true },
+    orderBy: { id: "asc" },
+  });
+  const descripcionCorta =
+    componentes.length === 0
+      ? null
+      : "Incluye: " +
+        componentes
+          .map((c) => `${formatoCantidadComponente(c.cantidad, c.componenteProducto.flagBalanza)} ${c.componenteProducto.descripcion}`)
+          .join(", ");
+  await prisma.producto.update({ where: { id: comboProductoId }, data: { descripcionCorta } });
+}
+
+const agregarComponenteSchema = z.object({
+  componenteProductoId: z.number().int().positive(),
+  cantidad: z.number().positive("La cantidad debe ser mayor a 0"),
+});
+
+productosRouter.post("/:id/combo-componentes", async (req, res) => {
+  const id = Number(req.params.id);
+  const parsed = agregarComponenteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0].message });
+  }
+  const { componenteProductoId, cantidad } = parsed.data;
+
+  const combo = await prisma.producto.findUnique({ where: { id } });
+  if (!combo) return res.status(404).json({ error: "Producto no encontrado" });
+  if (!combo.esCombo) return res.status(400).json({ error: "Este producto no está marcado como combo" });
+
+  if (componenteProductoId === id) {
+    return res.status(400).json({ error: "Un combo no puede incluirse a sí mismo como componente" });
+  }
+  const componente = await prisma.producto.findUnique({ where: { id: componenteProductoId } });
+  if (!componente) return res.status(404).json({ error: "El producto componente no existe" });
+  if (componente.esCombo) {
+    return res.status(400).json({ error: "Un combo no puede llevar otro combo como componente" });
+  }
+
+  await prisma.comboComponente.create({ data: { comboProductoId: id, componenteProductoId, cantidad } });
+  await regenerarDescripcionCombo(id);
+  void sincronizarCatalogoConWeb();
+
+  const actualizado = await prisma.producto.findUnique({
+    where: { id },
+    include: { categoria: true, componentesDelCombo: { include: { componenteProducto: { include: { categoria: true } } }, orderBy: { id: "asc" } } },
+  });
+  res.status(201).json(actualizado);
+});
+
+productosRouter.delete("/:id/combo-componentes/:componenteId", async (req, res) => {
+  const id = Number(req.params.id);
+  const componenteId = Number(req.params.componenteId);
+
+  const fila = await prisma.comboComponente.findUnique({ where: { id: componenteId } });
+  if (!fila || fila.comboProductoId !== id) return res.status(404).json({ error: "Componente no encontrado" });
+
+  await prisma.comboComponente.delete({ where: { id: componenteId } });
+  await regenerarDescripcionCombo(id);
+  void sincronizarCatalogoConWeb();
+
+  const actualizado = await prisma.producto.findUnique({
+    where: { id },
+    include: { categoria: true, componentesDelCombo: { include: { componenteProducto: { include: { categoria: true } } }, orderBy: { id: "asc" } } },
+  });
+  res.json(actualizado);
+});
+
 // Cambio rápido del precio de venta al por mayor — a diferencia de "precio"
 // (venta normal), este campo no pasa por el historial de cambios: es solo
 // un valor de referencia editable directo, pensado para ajustarlo al vuelo
@@ -387,6 +696,67 @@ productosRouter.put("/:id/precio-mayor", async (req, res) => {
     data: { precioMayor: parsed.data.precioMayor },
     include: { categoria: true },
   });
+  res.json(producto);
+});
+
+// Cambio rápido de flag balanza desde Punto de venta (mesón) — a pedido del
+// usuario, para no tener que ir hasta la ficha del producto en Productos
+// cada vez que hace falta ajustar si algo se vende pesable/normal/importe.
+// Como afecta cómo se calcula el precio de ahí en adelante, pide clave de
+// supervisor igual que el cambio de precio individual desde Caja (ver
+// POST /api/precios/individual) — a diferencia de ese endpoint acá la clave
+// es siempre obligatoria, no hay otro llamador que edite este campo sin ella
+// (el formulario de Productos usa el PUT normal, sin clave).
+const cambioFlagBalanzaSchema = z.object({
+  flagBalanza: flagBalanzaEnum,
+  usuarioId: z.number().int().positive(),
+  clave: z.string().min(1, "Falta la clave de supervisor"),
+  motivoAutorizacion: z.string().trim().optional(),
+});
+
+productosRouter.put("/:id/flag-balanza", async (req, res) => {
+  const id = Number(req.params.id);
+  const parsed = cambioFlagBalanzaSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0].message });
+  }
+  const { flagBalanza, usuarioId, clave } = parsed.data;
+
+  const usuario = await prisma.usuario.findUnique({ where: { id: usuarioId } });
+  if (!usuario || !usuario.activo) return res.status(400).json({ error: "Usuario inválido" });
+
+  const existente = await prisma.producto.findUnique({ where: { id } });
+  if (!existente) return res.status(404).json({ error: "Producto no encontrado" });
+
+  const errorCombo = validarCombo({ flagBalanza, esCombo: existente.esCombo });
+  if (errorCombo) return res.status(400).json({ error: errorCombo });
+
+  const claveSupervisor = await prisma.claveSupervisor.findFirst();
+  if (!claveSupervisor) {
+    return res.status(403).json({ error: "Clave de supervisor incorrecta" });
+  }
+  const resultadoClave = verificarClaveConLimite(req.ip ?? "desconocido", clave, claveSupervisor.hashClave);
+  if (resultadoClave.bloqueado) {
+    return res.status(429).json({
+      error: `Demasiados intentos fallidos — espera ${resultadoClave.segundosRestantes} segundos e intenta de nuevo`,
+    });
+  }
+  if (!resultadoClave.valida) {
+    return res.status(403).json({ error: "Clave de supervisor incorrecta" });
+  }
+
+  // El código de barras (EAN) solo tiene sentido en productos Normal (ver
+  // validarCodigoBarrasVsFlag) — si se cambia a Pesable/Importe y el
+  // producto tenía uno cargado, se limpia solo en vez de dejarlo inválido.
+  const producto = await prisma.producto.update({
+    where: { id },
+    data: {
+      flagBalanza,
+      codigoBarras: flagBalanza !== "NORMAL" ? null : existente.codigoBarras,
+    },
+    include: { categoria: true },
+  });
+  void sincronizarCatalogoConWeb();
   res.json(producto);
 });
 

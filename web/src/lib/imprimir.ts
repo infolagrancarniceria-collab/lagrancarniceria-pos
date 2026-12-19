@@ -1,4 +1,4 @@
-import { obtenerImpresoraBoletas, obtenerImpresoraEtiquetas } from "./impresoras";
+import { obtenerImpresoraBoletas, obtenerImpresoraEtiquetas, obtenerImpresoraPedidosWeb } from "./impresoras";
 
 // En la app instalada (Electron), imprime directo en la impresora elegida
 // (o la predeterminada de Windows si no se eligió ninguna en Configuración)
@@ -38,6 +38,27 @@ async function imprimirConRespaldo(deviceName: string | null, pageSize?: { width
 
 export async function imprimirSilencioso() {
   await imprimirConRespaldo(obtenerImpresoraBoletas());
+}
+
+// Mismo mecanismo silencioso que el vale de venta, pero con su propia
+// impresora configurable aparte (ver Configuración → Impresoras) — un
+// pedido web suele revisarse/imprimirse desde un PC distinto al de la caja
+// del mesón (ej. el PC servidor, en la trastienda), así que no conviene
+// depender de la impresora de boletas de ESE equipo en particular, que
+// puede no tener ninguna (o no ser la que corresponde).
+//
+// A diferencia del vale de venta (pensado para el rollo térmico continuo
+// de 80mm, ver "@page" en styles.css), el pedido web se imprime en una
+// impresora normal de hoja carta (ej. Brother DCP-T730DW) — por eso usa el
+// mismo mecanismo de sobrescribir el tamaño de página que ya usa la hoja
+// de ruta de despacho, pero a carta en vez de A4. Sin esto, un pedido
+// grande se veía cortado: con "80mm auto" de alto, el motor de impresión
+// arma UNA sola página tan alta como el contenido y la aprieta contra el
+// primer pliego físico en vez de repartirla en varias hojas carta.
+export async function imprimirPedidoWeb() {
+  activarPaginaCarta(true);
+  await imprimirConRespaldo(obtenerImpresoraPedidosWeb(), TAMANO_CARTA_MICRONES);
+  setTimeout(() => activarPaginaCarta(false), 500);
 }
 
 // El sistema imprime dos cosas de tamaño de página distinto: el vale
@@ -98,4 +119,88 @@ export async function imprimirEtiquetasLoteCamara() {
   activarPaginaEtiqueta(true);
   await imprimirConRespaldo(obtenerImpresoraEtiquetas(), TAMANO_ETIQUETA_MICRONES);
   setTimeout(() => activarPaginaEtiqueta(false), 500);
+}
+
+// Pedido web: misma idea que la hoja de ruta más abajo, pero a hoja carta
+// (216×279mm) — el tamaño real de papel que carga la impresora normal
+// usada para esto (ver imprimirPedidoWeb más arriba).
+const ID_ESTILO_PAGINA_CARTA = "estilo-pagina-pedido-web";
+const TAMANO_CARTA_MICRONES = { width: 216000, height: 279000 };
+
+function activarPaginaCarta(activar: boolean) {
+  const existente = document.getElementById(ID_ESTILO_PAGINA_CARTA);
+  if (!activar) {
+    existente?.remove();
+    return;
+  }
+  if (existente) return;
+  const estilo = document.createElement("style");
+  estilo.id = ID_ESTILO_PAGINA_CARTA;
+  estilo.textContent = "@media print { @page { size: 216mm 279mm; margin: 12mm; } }";
+  document.head.appendChild(estilo);
+}
+
+// La hoja de ruta de despacho (varias paradas, para leer/tildar a mano
+// mientras se reparte) no tiene sentido en el rollo térmico angosto de
+// 80mm — necesita una hoja normal. Mismo mecanismo de sobrescribir el
+// tamaño de página justo antes de imprimir que ya usa la etiqueta de
+// cámara, pero a A4 en vez de 100×50mm.
+const ID_ESTILO_PAGINA_RUTA = "estilo-pagina-ruta-despacho";
+const TAMANO_A4_MICRONES = { width: 210000, height: 297000 };
+
+function activarPaginaRuta(activar: boolean) {
+  const existente = document.getElementById(ID_ESTILO_PAGINA_RUTA);
+  if (!activar) {
+    existente?.remove();
+    return;
+  }
+  if (existente) return;
+  const estilo = document.createElement("style");
+  estilo.id = ID_ESTILO_PAGINA_RUTA;
+  estilo.textContent = "@media print { @page { size: A4; margin: 12mm; } }";
+  document.head.appendChild(estilo);
+}
+
+// Misma impresora configurada para "Pedidos web" (Configuración →
+// Impresoras) — la ruta se arma justo antes de salir a repartir, desde el
+// mismo lugar donde se revisan los pedidos.
+export async function imprimirRutaDespacho() {
+  activarPaginaRuta(true);
+  await imprimirConRespaldo(obtenerImpresoraPedidosWeb(), TAMANO_A4_MICRONES);
+  setTimeout(() => activarPaginaRuta(false), 500);
+}
+
+// Cuadratura de caja: a diferencia del vale/ruta (ocultos hasta imprimir),
+// este reporte se ve en pantalla mientras se revisa el rango de fechas —
+// se imprime tal cual se está viendo, en hoja A4 normal (mismo mecanismo
+// de sobrescribir el tamaño de página que ya usa la ruta de despacho).
+// Reutiliza la misma impresora configurada para "Pedidos web": ambas son
+// hojas A4 administrativas, no tiene sentido pedir una tercera impresora
+// aparte solo para esto.
+export async function imprimirCuadraturaCaja() {
+  activarPaginaRuta(true);
+  await imprimirConRespaldo(obtenerImpresoraPedidosWeb(), TAMANO_A4_MICRONES);
+  setTimeout(() => activarPaginaRuta(false), 500);
+}
+
+// Control de precios: mismo caso que la cuadratura de caja — un reporte
+// administrativo que se ve en pantalla y se imprime tal cual, en hoja A4
+// normal con la misma impresora de "Pedidos web".
+export async function imprimirControlPrecios() {
+  activarPaginaRuta(true);
+  await imprimirConRespaldo(obtenerImpresoraPedidosWeb(), TAMANO_A4_MICRONES);
+  setTimeout(() => activarPaginaRuta(false), 500);
+}
+
+// Cerrar caja ("hoja grande"): mismo caso que la cuadratura — el reporte
+// completo en A4. A diferencia de la cuadratura, esta pantalla TAMBIÉN
+// puede imprimirse en formato boleta angosta (imprimirSilencioso, 80mm —
+// ver CerrarCaja.tsx), así que el botón de hoja grande es una función
+// aparte en vez de reusar imprimirCuadraturaCaja tal cual, aunque hagan lo
+// mismo — para no quedar atados entre sí si el día de mañana cambia algo
+// puntual de una de las dos pantallas.
+export async function imprimirCierreCaja() {
+  activarPaginaRuta(true);
+  await imprimirConRespaldo(obtenerImpresoraPedidosWeb(), TAMANO_A4_MICRONES);
+  setTimeout(() => activarPaginaRuta(false), 500);
 }

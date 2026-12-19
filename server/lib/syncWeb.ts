@@ -50,12 +50,14 @@ interface ProductoSync {
   precio: number;
   unidad: "kg" | "unidad";
   familiaCorte: string | null;
+  pesoPromedioTrozoGramos: number | null;
   disponibilidad: "disponible" | "agotado" | "proximamente";
   featured: boolean;
   lowStock: boolean;
   promoPrecioUnitario: number | null;
   promoGramosMinimos: number | null;
   promoEtiqueta: string | null;
+  opcionesUnidad: string | null;
 }
 
 interface SnapshotCatalogo {
@@ -88,12 +90,14 @@ async function construirSnapshotCatalogo(): Promise<SnapshotCatalogo> {
       // Producto.precio): NORMAL se vende por unidad, PESABLE/IMPORTE por kg.
       unidad: p.flagBalanza === "NORMAL" ? "unidad" : "kg",
       familiaCorte: p.familiaCorte,
+      pesoPromedioTrozoGramos: p.pesoPromedioTrozoGramos,
       disponibilidad: p.disponibilidadWeb as "disponible" | "agotado" | "proximamente",
       featured: p.featured,
       lowStock: p.lowStock,
       promoPrecioUnitario: p.promoPrecioUnitario,
       promoGramosMinimos: p.promoGramosMinimos,
       promoEtiqueta: p.promoEtiqueta,
+      opcionesUnidad: p.opcionesUnidad,
     })),
     comunas: comunas.map((c) => ({ nombre: c.nombre, costoEnvio: c.costoEnvio })),
     cortes: cortes.map((c) => ({ familia: c.familia, nombre: c.nombre, orden: c.orden })),
@@ -145,15 +149,34 @@ interface PedidoWebRemoto {
   comentario?: string | null;
 }
 
+// Cuántos PedidoWeb ya hay guardados para el mismo día local de "fecha"
+// (más 1) — usado para asignar numeroDelDia. Se recalcula contando la
+// tabla en vez de llevar un contador aparte porque es más simple y el
+// volumen de pedidos web de una carnicería no justifica optimizarlo.
+async function siguienteNumeroDelDia(fecha: Date): Promise<number> {
+  const inicioDelDia = new Date(fecha.getFullYear(), fecha.getMonth(), fecha.getDate());
+  const finDelDia = new Date(inicioDelDia);
+  finDelDia.setDate(finDelDia.getDate() + 1);
+  const cantidad = await prisma.pedidoWeb.count({ where: { fecha: { gte: inicioDelDia, lt: finDelDia } } });
+  return cantidad + 1;
+}
+
+let sincronizandoPedidos = false;
+
 // Trae los pedidos que la web tiene pendientes de entregar al POS, los
 // guarda en PedidoWeb (para el panel "Pedidos web") y le confirma a la web
 // cuáles quedaron guardados, para que no los vuelva a mandar la próxima vez.
 // "idWeb" es la clave para no duplicar un pedido si la confirmación se
-// pierde y la web lo reenvía.
-export async function traerPedidosWebPendientes(): Promise<void> {
+// pierde y la web lo reenvía. Devuelve cuántos pedidos nuevos se guardaron
+// — lo usa el botón "Actualizar" de Pedidos web para avisar si había algo
+// nuevo o no, en vez de forzar a cerrar y volver a abrir el programa entero
+// para que corra el próximo ciclo automático (cada 5 minutos).
+export async function traerPedidosWebPendientes(): Promise<number> {
+  if (sincronizandoPedidos) return 0;
   const config = await obtenerConfig();
-  if (!config) return;
+  if (!config) return 0;
 
+  sincronizandoPedidos = true;
   try {
     const respuesta = await fetch(`${config.url}/api/sync/pedidos-pendientes`, {
       headers: { "x-sync-key": config.clave },
@@ -161,19 +184,23 @@ export async function traerPedidosWebPendientes(): Promise<void> {
     });
     if (!respuesta.ok) {
       console.warn(`[sync-web] la web respondió ${respuesta.status} al pedir pedidos pendientes`);
-      return;
+      return 0;
     }
     const { pedidos } = (await respuesta.json()) as { pedidos: PedidoWebRemoto[] };
-    if (pedidos.length === 0) return;
+    if (pedidos.length === 0) return 0;
 
+    let nuevos = 0;
     const idsGuardados: string[] = [];
     for (const pedido of pedidos) {
       const yaExiste = await prisma.pedidoWeb.findUnique({ where: { idWeb: pedido.idWeb } });
       if (!yaExiste) {
+        const fecha = new Date(pedido.fecha);
+        const numeroDelDia = await siguienteNumeroDelDia(fecha);
         await prisma.pedidoWeb.create({
           data: {
             idWeb: pedido.idWeb,
-            fecha: new Date(pedido.fecha),
+            fecha,
+            numeroDelDia,
             clienteNombre: pedido.clienteNombre,
             clienteTelefono: pedido.clienteTelefono,
             tipoEntrega: pedido.tipoEntrega,
@@ -186,6 +213,7 @@ export async function traerPedidosWebPendientes(): Promise<void> {
             comentario: pedido.comentario ?? null,
           },
         });
+        nuevos++;
       }
       idsGuardados.push(pedido.idWeb);
     }
@@ -196,8 +224,12 @@ export async function traerPedidosWebPendientes(): Promise<void> {
       body: JSON.stringify({ idsWeb: idsGuardados }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
+    return nuevos;
   } catch (err) {
     console.warn("[sync-web] no se pudo traer pedidos pendientes (¿sin internet?):", (err as Error).message);
+    return 0;
+  } finally {
+    sincronizandoPedidos = false;
   }
 }
 

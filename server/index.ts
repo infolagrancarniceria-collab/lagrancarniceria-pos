@@ -27,9 +27,16 @@ import { comunasRouter } from "./routes/comunas";
 import { camaraRouter } from "./routes/camara";
 import { avisosRouter } from "./routes/avisos";
 import { cortesRouter } from "./routes/cortes";
+import { whatsappRouter } from "./routes/whatsapp";
 import { pedidosWebRouter } from "./routes/pedidosWeb";
 import { diagnosticoRouter } from "./routes/diagnostico";
-import { packsRouter } from "./routes/packs";
+import { clientesRouter } from "./routes/clientes";
+import { charcuteriaRouter } from "./routes/charcuteria";
+import { charcuteriaRecetasRouter } from "./routes/charcuteriaRecetas";
+import { charcuteriaTransferenciasRouter } from "./routes/charcuteriaTransferencias";
+import { charcuteriaLotesRouter } from "./routes/charcuteriaLotes";
+import { charcuteriaEnvasadoRouter } from "./routes/charcuteriaEnvasado";
+import { charcuteriaReportesRouter } from "./routes/charcuteriaReportes";
 import {
   aplicarMigracionesPendientes,
   reconstruirLotesCamaraFaltantes,
@@ -39,6 +46,10 @@ import { ejecutarRespaldoAutomaticoSiCorresponde } from "./lib/respaldos";
 import { iniciarSyncWeb } from "./lib/syncWeb";
 
 const app = express();
+// Exportado para los tests (ver server/__tests__/): permite montar el mismo
+// app con supertest sin llamar a iniciarServidor() (que abre el puerto real
+// y corre migraciones/respaldos/sync — nada de eso debe pasar en un test).
+export { app };
 const PORT = Number(process.env.PORT) || 5175;
 
 // Límite explícito de tamaño para el cuerpo de las peticiones — antes no
@@ -100,13 +111,20 @@ app.use("/api/configuracion", configuracionRouter);
 app.use("/api/asistente", asistenteRouter);
 app.use("/api/balanza", balanzaRouter);
 app.use("/api/gastos", gastosRouter);
+app.use("/api/clientes", clientesRouter);
 app.use("/api/comunas", comunasRouter);
 app.use("/api/camara", camaraRouter);
 app.use("/api/avisos", avisosRouter);
+app.use("/api/whatsapp", whatsappRouter);
 app.use("/api/cortes", cortesRouter);
 app.use("/api/pedidos-web", pedidosWebRouter);
-app.use("/api/packs", packsRouter);
 app.use("/api/diagnostico", diagnosticoRouter);
+app.use("/api/charcuteria", charcuteriaRouter);
+app.use("/api/charcuteria/recetas", charcuteriaRecetasRouter);
+app.use("/api/charcuteria/transferencias", charcuteriaTransferenciasRouter);
+app.use("/api/charcuteria/lotes", charcuteriaLotesRouter);
+app.use("/api/charcuteria", charcuteriaEnvasadoRouter);
+app.use("/api/charcuteria/reportes", charcuteriaReportesRouter);
 
 // En producción, el mismo servidor sirve la interfaz web ya compilada
 // (así la tablet/celular en la red del local también puede entrar por navegador).

@@ -1,8 +1,10 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 import {
   api,
+  calcularMargen,
   formatoCLP,
+  type Producto,
   type PropuestaAsistente,
   type DestinoSalidaCamara,
   type FamiliaCamara,
@@ -106,7 +108,7 @@ async function ejecutarPropuesta(accion: PropuestaAsistente["accion"], usuarioId
       await api.gastos.crear({
         categoria: String(d.categoria),
         monto: Number(d.monto),
-        descripcion: d.descripcion != null ? String(d.descripcion) : null,
+        descripcion: String(d.descripcion),
         usuarioId,
       });
       return;
@@ -147,6 +149,9 @@ async function ejecutarPropuesta(accion: PropuestaAsistente["accion"], usuarioId
         promoPrecioUnitario: null,
         promoGramosMinimos: null,
         promoEtiqueta: null,
+        pesoPromedioTrozoGramos: null,
+        opcionesUnidad: null,
+        esCombo: false,
       });
       return;
     case "proponer_desactivar_producto":
@@ -203,7 +208,29 @@ const COLUMNAS_CLP = new Set(["costoUnitario", "precioActual", "precioNuevo"]);
 // Tabla de revisión para propuestas masivas: muestra cada línea que se va a
 // aplicar (producto, cantidad, precio, etc.) antes de confirmar — el resumen
 // en texto no alcanza para revisar con confianza un lote de varios cambios.
+//
+// Para una entrada de factura (costoUnitario + productoId en cada línea) se
+// suman "Precio venta" y "Margen" calculados al vuelo contra el precio de
+// venta actual del catálogo — así se ve de inmediato, línea por línea, si
+// el costo nuevo de la factura sigue dejando margen antes de confirmar, sin
+// tener que ir a revisarlo aparte a Productos.
 function TablaRevisionMasiva({ items }: { items: Record<string, unknown>[] }) {
+  const esFactura = items.length > 0 && "costoUnitario" in items[0] && "productoId" in items[0];
+  const [productosPorId, setProductosPorId] = useState<Record<number, Producto>>({});
+
+  useEffect(() => {
+    if (!esFactura) return;
+    const ids = [...new Set(items.map((i) => Number(i.productoId)))];
+    Promise.all(ids.map((id) => api.productos.obtener(id).catch(() => null))).then((productos) => {
+      const mapa: Record<number, Producto> = {};
+      productos.forEach((p, i) => {
+        if (p) mapa[ids[i]] = p;
+      });
+      setProductosPorId(mapa);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [esFactura, JSON.stringify(items.map((i) => i.productoId))]);
+
   if (items.length === 0) return null;
   const columnas = Object.keys(items[0]).filter((k) => k !== "productoId");
   return (
@@ -213,20 +240,38 @@ function TablaRevisionMasiva({ items }: { items: Record<string, unknown>[] }) {
           {columnas.map((c) => (
             <th key={c}>{ETIQUETAS_COLUMNA[c] ?? c}</th>
           ))}
+          {esFactura && <th>Precio venta</th>}
+          {esFactura && <th>Margen</th>}
         </tr>
       </thead>
       <tbody>
-        {items.map((item, i) => (
-          <tr key={i}>
-            {columnas.map((c) => (
-              <td key={c}>
-                {COLUMNAS_CLP.has(c) && typeof item[c] === "number"
-                  ? formatoCLP(item[c] as number)
-                  : String(item[c] ?? "—")}
-              </td>
-            ))}
-          </tr>
-        ))}
+        {items.map((item, i) => {
+          const producto = esFactura ? productosPorId[Number(item.productoId)] : undefined;
+          const margen = producto ? calcularMargen(producto.precio, Number(item.costoUnitario) || null) : null;
+          return (
+            <tr key={i}>
+              {columnas.map((c) => (
+                <td key={c}>
+                  {COLUMNAS_CLP.has(c) && typeof item[c] === "number"
+                    ? formatoCLP(item[c] as number)
+                    : String(item[c] ?? "—")}
+                </td>
+              ))}
+              {esFactura && <td>{producto ? formatoCLP(producto.precio) : "—"}</td>}
+              {esFactura && (
+                <td>
+                  {margen != null ? (
+                    <span className={`margen-destacado ${margen < 0 ? "margen-negativo" : ""}`}>
+                      {margen.toFixed(1)}%
+                    </span>
+                  ) : (
+                    <span className="ayuda">—</span>
+                  )}
+                </td>
+              )}
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );
@@ -234,6 +279,7 @@ function TablaRevisionMasiva({ items }: { items: Record<string, unknown>[] }) {
 
 export default function Asistente() {
   const { usuario } = useUsuario();
+  const location = useLocation();
   const [mensajes, setMensajes] = useState<Mensaje[]>([]);
   const [historialApi, setHistorialApi] = useState<unknown[]>([]);
   const [propuesta, setPropuesta] = useState<PropuestaAsistente | null>(null);
@@ -242,10 +288,8 @@ export default function Asistente() {
   const [confirmando, setConfirmando] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function enviar(e: React.FormEvent) {
-    e.preventDefault();
+  async function enviarTexto(mensaje: string) {
     setError(null);
-    const mensaje = texto.trim();
     if (!mensaje || !usuario) return;
 
     setMensajes((m) => [...m, { autor: "usuario", texto: mensaje }]);
@@ -264,6 +308,36 @@ export default function Asistente() {
     } finally {
       setEnviando(false);
     }
+  }
+
+  // Llegada desde otra pantalla con un mensaje ya armado (ej. "Analizar con
+  // el Asistente" desde Cerrar caja, que manda el sesionId y el monto de la
+  // diferencia) — se manda solo una vez al entrar, nunca de nuevo si la
+  // persona vuelve a esta pantalla sin pasar de nuevo por ese botón.
+  const mensajeInicialEnviado = useRef(false);
+  useEffect(() => {
+    const mensajeInicial = (location.state as { mensajeInicial?: string } | null)?.mensajeInicial;
+    if (!mensajeInicial || mensajeInicialEnviado.current || !usuario) return;
+    mensajeInicialEnviado.current = true;
+    enviarTexto(mensajeInicial);
+    window.history.replaceState({}, "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usuario]);
+
+  async function enviar(e: React.FormEvent) {
+    e.preventDefault();
+    await enviarTexto(texto.trim());
+  }
+
+  // Botón "Analizar mi negocio": manda un pedido fijo por el mismo canal de
+  // chat de siempre (no hay un endpoint aparte) — el SYSTEM_PROMPT reconoce
+  // este tipo de pedido y consulta varias herramientas de reporte antes de
+  // responder (ver asistenteIA.ts).
+  const MENSAJE_ANALISIS_NEGOCIO =
+    "Hazme un análisis completo del negocio de los últimos 30 días: ventas, márgenes, inventario, precios, gastos, despachos y cualquier otra cosa a la que debería estar atento. Dime qué está funcionando bien, qué debería corregir ahora, y a qué debo estar atento.";
+
+  async function analizarNegocio() {
+    await enviarTexto(MENSAJE_ANALISIS_NEGOCIO);
   }
 
   async function confirmar() {
@@ -311,6 +385,21 @@ export default function Asistente() {
     <div>
       <h1>Asistente</h1>
       {error && <ModalAlerta mensaje={error} onCerrar={() => setError(null)} />}
+
+      <div className="fila-inline">
+        <button
+          type="button"
+          className="boton boton-primario"
+          onClick={analizarNegocio}
+          disabled={enviando || !!propuesta}
+        >
+          🔍 Analizar mi negocio
+        </button>
+        <span className="ayuda">
+          Revisa ventas, márgenes, inventario, precios y más de los últimos 30 días, y te dice qué corregir y a qué
+          estar atento.
+        </span>
+      </div>
 
       <section className="tarjeta">
         <div className="chat-mensajes">

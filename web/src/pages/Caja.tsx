@@ -2,12 +2,15 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, formatoCLP, type ResumenSesion, type SesionCaja } from "../api";
 import ModalAlerta from "../components/ModalAlerta";
+import ModalRetiroCaja from "../components/ModalRetiroCaja";
+import { mostrarToast } from "../lib/toast";
 
 export default function Caja() {
   const [claveConfigurada, setClaveConfigurada] = useState<boolean | null>(null);
   const [sesion, setSesion] = useState<SesionCaja | null | undefined>(undefined);
   const [resumen, setResumen] = useState<ResumenSesion | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [movimientoTipo, setMovimientoTipo] = useState<"retiro" | "ingreso" | null>(null);
 
   useEffect(() => {
     api.caja.estadoClave().then((r) => setClaveConfigurada(r.configurada)).catch((e) => setError(e.message));
@@ -19,6 +22,17 @@ export default function Caja() {
       api.caja.resumenSesion(sesion.id).then(setResumen).catch((e) => setError(e.message));
     }
   }, [sesion]);
+
+  async function confirmarMovimiento(monto: number, motivo: string, usuarioId: number, clave: string) {
+    if (!sesion || !movimientoTipo) return;
+    await api.caja.registrarRetiro(sesion.id, { tipo: movimientoTipo, monto, motivo, usuarioId, clave });
+    setMovimientoTipo(null);
+    mostrarToast(
+      movimientoTipo === "retiro" ? "Retiro registrado" : "Ingreso registrado",
+      `${formatoCLP(monto)} — ${motivo}`
+    );
+    api.caja.resumenSesion(sesion.id).then(setResumen).catch((e) => setError(e.message));
+  }
 
   if (claveConfigurada === null || sesion === undefined) {
     return (
@@ -68,6 +82,9 @@ export default function Caja() {
           <Link to="/caja/cerrar" className="boton">
             Cerrar caja
           </Link>
+          <Link to="/caja/dividir" className="boton">
+            Dividir caja
+          </Link>
           <Link to="/caja/sesiones" className="boton">
             Historial de cajas
           </Link>
@@ -86,6 +103,15 @@ export default function Caja() {
           <Link to="/comunas" className="boton">
             Comunas de despacho
           </Link>
+          <Link to="/caja/cuadratura" className="boton">
+            Cuadratura de caja
+          </Link>
+          <button type="button" onClick={() => setMovimientoTipo("retiro")}>
+            Retiro de caja
+          </button>
+          <button type="button" onClick={() => setMovimientoTipo("ingreso")}>
+            Ingreso de caja
+          </button>
         </div>
       </div>
       {error && <ModalAlerta mensaje={error} onCerrar={() => setError(null)} />}
@@ -105,22 +131,88 @@ export default function Caja() {
               <div>
                 <strong>Total vendido:</strong> {formatoCLP(resumen.totalVentas)}
               </div>
+            </div>
+
+            {/* Cuánto se vendió HOY en cada canal (no confundir con "Pedidos
+                web pendientes" / "Mayorista pendiente" de más abajo, que es
+                plata todavía por cobrar, no lo vendido) — a pedido del
+                usuario, para verlo de un vistazo sin salir de esta pantalla. */}
+            <div className="resumen-canales">
+              <div className="resumen-canal resumen-canal-online">
+                <span className="resumen-canal-etiqueta">🌐 Caja Online hoy</span>
+                <span className="resumen-canal-monto">{formatoCLP(resumen.totalVentasOnline)}</span>
+                <p className="ayuda" style={{ margin: 0 }}>
+                  {resumen.cantidadVentasOnline} venta{resumen.cantidadVentasOnline === 1 ? "" : "s"}
+                </p>
+              </div>
+              <div className="resumen-canal resumen-canal-mayorista">
+                <span className="resumen-canal-etiqueta">🧮 Venta Mayorista hoy</span>
+                <span className="resumen-canal-monto">{formatoCLP(resumen.totalVentasMayorista)}</span>
+                <p className="ayuda" style={{ margin: 0 }}>
+                  {resumen.cantidadVentasMayorista} venta{resumen.cantidadVentasMayorista === 1 ? "" : "s"}
+                </p>
+              </div>
+            </div>
+
+            <div className="fila-inline">
               <div>
-                <strong>Efectivo:</strong> {formatoCLP(resumen.totalPorMedio.efectivo ?? 0)}
+                <strong>Efectivo:</strong> {formatoCLP(resumen.ventasPorMedio.efectivo ?? 0)}
               </div>
               <div>
-                <strong>Tarjeta:</strong> {formatoCLP(resumen.totalPorMedio.tarjeta ?? 0)}
+                <strong>Tarjeta:</strong> {formatoCLP(resumen.ventasPorMedio.tarjeta ?? 0)}
               </div>
               <div>
-                <strong>Crédito otorgado hoy:</strong> {formatoCLP(resumen.totalPorMedio.credito ?? 0)}
+                <strong>Crédito otorgado hoy:</strong> {formatoCLP(resumen.ventasPorMedio.credito ?? 0)}
               </div>
               <div>
                 <strong>Cobros de crédito recibidos hoy:</strong> {formatoCLP(resumen.totalCobrosCredito)}
               </div>
+              <div>
+                <strong>Pedidos web pendientes hoy:</strong> {formatoCLP(resumen.ventasPorMedio.pedido_web ?? 0)}
+              </div>
+              <div>
+                <strong>Mayorista pendiente hoy:</strong> {formatoCLP(resumen.ventasPorMedio.mayorista ?? 0)}
+              </div>
+              <div>
+                <strong>Retiros de caja:</strong> {formatoCLP(resumen.totalRetiros)}
+              </div>
+              <div>
+                <strong>Ingresos de caja:</strong> {formatoCLP(resumen.totalIngresos)}
+              </div>
             </div>
+            {(resumen.retiros.length > 0 || resumen.ingresos.length > 0) && (
+              <table className="tabla">
+                <thead>
+                  <tr>
+                    <th>Hora</th>
+                    <th>Tipo</th>
+                    <th>Monto</th>
+                    <th>Motivo</th>
+                    <th>Autorizó</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...resumen.retiros, ...resumen.ingresos]
+                    .sort((a, b) => new Date(a.fecha).getTime() - new Date(b.fecha).getTime())
+                    .map((r) => (
+                      <tr key={r.id}>
+                        <td>{new Date(r.fecha).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })}</td>
+                        <td>{r.tipo === "retiro" ? "Retiro" : "Ingreso"}</td>
+                        <td>{formatoCLP(r.monto)}</td>
+                        <td>{r.motivo}</td>
+                        <td>{r.usuarioAutorizo?.nombre ?? "—"}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            )}
           </>
         )}
       </div>
+
+      {movimientoTipo && (
+        <ModalRetiroCaja tipo={movimientoTipo} onConfirmar={confirmarMovimiento} onCancelar={() => setMovimientoTipo(null)} />
+      )}
     </div>
   );
 }

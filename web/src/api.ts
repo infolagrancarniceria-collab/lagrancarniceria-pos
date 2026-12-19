@@ -2,6 +2,10 @@ export interface Usuario {
   id: number;
   nombre: string;
   activo: boolean;
+  // Rol del módulo de charcutería únicamente — el resto del sistema sigue
+  // sin roles. "caja" es el default para todo usuario que no se haya
+  // configurado explícitamente como admin/producción.
+  rol?: "admin" | "produccion" | "caja";
 }
 
 export interface Categoria {
@@ -10,6 +14,9 @@ export interface Categoria {
   nombre: string;
   nivel: 1 | 2 | 3;
   padreId: number | null;
+  // Solo tiene un valor real en una categoría raíz (nivel 1) — el % que
+  // Venta Mayorista suma al precio neto al cobrar (ver ItemVenta.porcentajeCobro).
+  porcentajeCobroMayorista: number | null;
 }
 
 export type FlagBalanza = "NORMAL" | "PESABLE" | "IMPORTE";
@@ -46,6 +53,9 @@ export interface Producto {
   duracion: string | null;
   codigoProveedor: string | null;
   aplicaIvaCarne: boolean;
+  // Se creó al vuelo desde Caja al escanear un código sin match — pendiente
+  // de completar en Productos → "Revisión rápida".
+  creadoRapido: boolean;
   activo: boolean;
   stockActual: number;
   umbralStockBajo: number | null;
@@ -59,38 +69,27 @@ export interface Producto {
   promoEtiqueta: string | null;
   descripcionCorta: string | null;
   familiaCorte: string | null;
-  // Packs (combos de varios productos a un precio fijo) — ver Pack más
-  // abajo. Un pack ES un Producto más, con esta casilla en true.
-  esPack: boolean;
+  // Peso promedio de un trozo/presa (g) — solo para pesables (típicamente
+  // pollo/aves). Si tiene valor, la web ofrece elegir por cantidad de
+  // trozos además de por peso/monto.
+  pesoPromedioTrozoGramos: number | null;
+  // Opciones de preparación por unidad, separadas por coma (ej.
+  // "Entero,Trozado,Para la parrilla") — solo para productos por unidad.
+  // Si tiene valor, el cotizador de la web pide una elección por cada
+  // unidad pedida (ej. 3 pollos: 2 "Entero" y 1 "Para la parrilla").
+  opcionesUnidad: string | null;
+  // Combo: producto "vitrina" que junta varios productos reales — se vende
+  // tanto en Punto de Venta como por la web (ver componentesDelCombo en
+  // ProductoConCosto).
+  esCombo: boolean;
 }
 
-export interface PackComponente {
+export interface ComponenteCombo {
   id: number;
-  packId: number;
-  componenteId: number;
+  comboProductoId: number;
+  componenteProductoId: number;
+  componenteProducto: Producto;
   cantidad: number;
-  componente: Producto;
-}
-
-export interface Pack extends Producto {
-  componentesPack: PackComponente[];
-}
-
-export interface ItemPackParseado {
-  textoOriginal: string;
-  cantidad: number;
-  unidad: "kg" | "unidad";
-  productoId: number | null;
-  productoDescripcion: string | null;
-}
-
-export interface LineaPackParseada {
-  linea: number;
-  textoOriginal: string;
-  nombre: string | null;
-  precio: number | null;
-  items: ItemPackParseado[];
-  error: string | null;
 }
 
 export interface CorteOpcion {
@@ -101,18 +100,38 @@ export interface CorteOpcion {
 }
 
 export interface PedidoWebItem {
+  plu: string;
   descripcion: string;
   corte: string | null;
   envasado: "Tradicional" | "Al vacío" | null;
   instrucciones: string | null;
   cantidad: number;
   unidad: "kg" | "unidad";
+  // CLP/kg (cantidad en gramos) o CLP/unidad — mismo criterio que el
+  // carrito de la web. Pedidos de antes de este cambio no lo traen: queda
+  // undefined, y la pantalla que lo muestra debe manejar ese caso (no hay
+  // forma de saber el precio de un pedido viejo con certeza).
+  precioUnitario?: number;
+}
+
+export interface PedidoWebRegalo {
+  id: number;
+  pedidoWebId: number;
+  productoId: number;
+  producto: Producto;
+  cantidad: number;
+  agregadoPorId: number;
+  agregadoPor: Usuario;
+  agregadoEn: string;
 }
 
 export interface PedidoWeb {
   id: number;
   idWeb: string;
   fecha: string;
+  // Correlativo del día (1, 2, 3...) — null en pedidos sincronizados antes
+  // de que este campo existiera.
+  numeroDelDia: number | null;
   clienteNombre: string;
   clienteTelefono: string;
   tipoEntrega: "retiro" | "despacho";
@@ -126,6 +145,20 @@ export interface PedidoWeb {
   estado: "pendiente" | "atendido" | "anulado";
   atendidoPorId: number | null;
   atendidoEn: string | null;
+  motivoAnulacion: string | null;
+  anuladoPorId: number | null;
+  anuladoEn: string | null;
+  descuentoTipo: "porcentaje" | "monto" | null;
+  descuentoValor: number | null;
+  descuentoMotivo: string | null;
+  regalos: PedidoWebRegalo[];
+  // Id de la venta creada en Caja al enviar este pedido ("Enviar a Caja"),
+  // o null si todavía no se ha enviado — ver Venta.origenPedidoWebId.
+  ventaGeneradaId: number | null;
+  // Estado de esa venta ("abierta" mientras se sigue pistoleando, "pagada"
+  // una vez confirmada) — null si no hay ninguna todavía. Distingue un
+  // pedido realmente atendido de uno a medio pistolear (ver PedidosWeb.tsx).
+  ventaGeneradaEstado: "abierta" | "pagada" | "anulada" | null;
   sincronizadoEn: string;
 }
 
@@ -174,6 +207,7 @@ export interface CorreccionLoteCamara {
   productoNuevo: string;
   pesoTotalNuevoKg: number;
   costoNuevoKg: number;
+  motivo: string | null;
   usuario: Usuario;
   creadoEn: string;
 }
@@ -224,6 +258,8 @@ export interface ExistenciasCamara {
     familia: string;
     fechaIngreso: string;
     diasEnCamara: number;
+    saldoKg: number;
+    version: number;
   }[];
 }
 
@@ -404,18 +440,37 @@ export interface ProductoConStock extends Producto {
 export interface ProductoConCosto extends Producto {
   ultimoCosto: number | null;
   ultimoCostoFecha: string | null;
+  // Para poder mostrar (y corregir, ver api.inventario.corregirCosto) de
+  // dónde salió ese costo — solo vienen en GET /api/productos/:id.
+  ultimoCostoMovimientoId: number | null;
+  ultimoCostoNumeroFactura: string | null;
+  ultimoCostoProveedor: string | null;
   penultimoCosto: number | null;
   penultimoCostoFecha: string | null;
   ultimoCostoCamaraKg: number | null;
   ultimoCostoCamaraFecha: string | null;
+  ultimoCostoCamaraLoteId: number | null;
+  ultimoCostoCamaraNumeroFactura: string | null;
+  ultimoCostoCamaraProveedor: string | null;
   costoEfectivo: number | null;
   costoEsEstimado: boolean;
+  // Solo viene en GET /api/productos/:id (no en el listado) — la receta de
+  // este producto si es un combo.
+  componentesDelCombo: ComponenteCombo[];
 }
 
 export interface ProductoConUltimoCosto extends Producto {
   ultimoCosto: number | null;
+  // Fecha de esa última compra real — null si costoEfectivo viene del
+  // costo de referencia estimado (ver costoEsEstimado), no de una compra.
+  ultimoCostoFecha: string | null;
   costoEfectivo: number | null;
   costoEsEstimado: boolean;
+  // Costo de la última entrada a Cámara (aparte del de compras de
+  // Inventario — ver comentario en GET /api/productos) — muchos productos
+  // que se venden por mayor nunca pasan por "Cargar factura" de Inventario.
+  ultimoCostoCamaraKg: number | null;
+  ultimoCostoCamaraFecha: string | null;
 }
 
 // Margen (%) al estilo del sistema anterior (Gexus): markup sobre el costo,
@@ -459,6 +514,7 @@ export interface Comuna {
   nombre: string;
   costoEnvio: number;
   activo: boolean;
+  ordenDespacho: number | null;
 }
 
 export interface ReporteDespachos {
@@ -469,6 +525,30 @@ export interface ReporteDespachos {
   porComuna: { comuna: string; cantidadDespachos: number; totalCostoEnvio: number; totalVentas: number }[];
 }
 
+// Utilidad APROXIMADA, no contabilidad real — ver calcularReporteUtilidad en
+// el servidor. utilidadSimple ignora el costo de la mercadería vendida;
+// utilidadReal lo resta, pero depende de que el costo de cada producto esté
+// bien cargado (ventasSinCostoConocido son los ingresos de productos sin
+// ningún costo conocido, que por eso no restan nada de costoMercaderia).
+export interface ReporteUtilidad {
+  desde: string;
+  hasta: string;
+  totalVentas: number;
+  totalGastos: number;
+  gastosDetalle: {
+    id: number;
+    categoria: string;
+    concepto: string | null;
+    descripcion: string | null;
+    monto: number;
+    fecha: string;
+  }[];
+  costoMercaderia: number;
+  ventasSinCostoConocido: number;
+  utilidadSimple: number;
+  utilidadReal: number;
+}
+
 export interface Proveedor {
   id: number;
   nombre: string;
@@ -476,14 +556,31 @@ export interface Proveedor {
   activo: boolean;
 }
 
+export type MedioPagoGasto = "efectivo" | "transferencia" | "tarjeta";
+
 export interface Gasto {
   id: number;
   fecha: string;
   categoria: string;
+  concepto: string | null;
   descripcion: string | null;
   monto: number;
+  medioPago: MedioPagoGasto;
+  sesionCajaId: number | null;
+  // Gasto del negocio vs familiar/personal — ver Gasto.esGastoNegocio en
+  // el schema. Ya no afecta el cierre de caja, solo sirve para filtrar
+  // reportes.
+  esGastoNegocio: boolean;
   usuarioId: number;
   usuario: Usuario;
+}
+
+// Lista manejada a mano de categorías de gasto — ver CategoriaGasto en el
+// schema.
+export interface CategoriaGasto {
+  id: number;
+  nombre: string;
+  activo: boolean;
 }
 
 export interface ReporteGastos {
@@ -491,6 +588,7 @@ export interface ReporteGastos {
   hasta: string;
   total: number;
   totalPorCategoria: Record<string, number>;
+  totalPorCategoriaYConcepto: Record<string, Record<string, number>>;
 }
 
 export interface MovimientoInventario {
@@ -506,6 +604,18 @@ export interface MovimientoInventario {
   proveedorId: number | null;
   proveedor: Proveedor | null;
   numeroFactura: string | null;
+  fecha: string;
+}
+
+export interface ReinicioInventario {
+  id: number;
+  alcance: "global" | "categoria";
+  categoriaId: number | null;
+  categoria: Categoria | null;
+  motivo: string;
+  usuarioAutorizoId: number;
+  usuarioAutorizo?: Usuario;
+  cantidadProductosAfectados: number;
   fecha: string;
 }
 
@@ -533,6 +643,20 @@ export interface ReporteInventario {
   entradasTotal: number;
   salidasPorMotivo: Record<string, number>;
   topMerma: { productoId: number; plu: string; descripcion: string; cantidad: number }[];
+  comprasTotal: number;
+  comprasDetalle: {
+    id: number;
+    fuente: "factura" | "camara";
+    fecha: string;
+    productoId: number;
+    plu: string;
+    descripcion: string;
+    proveedor: string | null;
+    numeroFactura: string | null;
+    cantidad: number;
+    costoUnitario: number | null;
+    subtotal: number;
+  }[];
 }
 
 export interface ReportePrecios {
@@ -551,40 +675,29 @@ export interface ReportePrecios {
   }[];
 }
 
-export interface ReporteVentasProducto {
-  productoId: number;
-  plu: string;
-  descripcion: string;
-  cantidad: number;
-  ingreso: number;
-  porcentajeCantidadCategoria: number;
-  porcentajeIngresoCategoria: number;
-  porcentajeCantidadTotal: number;
-  porcentajeIngresoTotal: number;
-}
-
-export interface ReporteVentasCategoria {
-  categoriaId: number;
-  categoriaNombre: string;
-  cantidad: number;
-  ingreso: number;
-  porcentajeCantidadTotal: number;
-  porcentajeIngresoTotal: number;
-  productos: ReporteVentasProducto[];
-}
 
 export interface ReporteVentas {
   desde: string;
   hasta: string;
   cantidadVentas: number;
   totalVentas: number;
+  cantidadVentasLocal: number;
+  totalVentasLocal: number;
+  cantidadVentasOnline: number;
+  totalVentasOnline: number;
+  ventasOnlineDetalle: { id: number; fecha: string; total: number; cantidadItems: number }[];
+  cantidadVentasMayorista: number;
+  totalVentasMayorista: number;
   masVendidosPorCantidad: { productoId: number; plu: string; descripcion: string; cantidad: number; ingreso: number }[];
   masVendidosPorIngreso: { productoId: number; plu: string; descripcion: string; cantidad: number; ingreso: number }[];
-  // Desglose completo (sin límite de top 5/10) agrupado por categoría — a
-  // diferencia de los dos campos de arriba, acá aparecen TODOS los
-  // productos con ventas en el rango, con su % dentro de la categoría y
-  // sobre el total general.
-  ventasPorCategoria: ReporteVentasCategoria[];
+  menosVendidosPorCantidad: { productoId: number; plu: string; descripcion: string; cantidad: number; ingreso: number }[];
+  porCategoria: {
+    categoria: string;
+    cantidad: number;
+    ingreso: number;
+    masVendidos: { productoId: number; plu: string; descripcion: string; cantidad: number; ingreso: number }[];
+  }[];
+  porDia: { fecha: string; cantidadVentas: number; totalVentas: number }[];
 }
 
 export interface HistorialEntrada {
@@ -600,8 +713,36 @@ export interface HistorialEntrada {
   fecha: string;
 }
 
-export type MedioPago = "efectivo" | "tarjeta" | "credito";
-export type MedioCobro = "efectivo" | "tarjeta";
+export type MedioPago = "efectivo" | "tarjeta" | "credito" | "transferencia" | "pedido_web" | "mayorista";
+export type MedioCobro = "efectivo" | "tarjeta" | "transferencia";
+
+// Cliente registrado para ventas a crédito/transferencia — reemplaza el
+// nombre libre que se escribía antes en cada venta, para poder identificar
+// al mismo comprador entre ventas distintas sin depender de que el nombre
+// se escriba siempre igual. El "código" que ve el cajero es "C" + id.
+export interface Cliente {
+  id: number;
+  nombre: string;
+  telefono: string | null;
+  rut: string | null;
+  notas: string | null;
+  creadoEn: string;
+  // Solo viene en el listado completo (GET /api/clientes sin "buscar") —
+  // crédito + transferencia sin cobrar. undefined en el resultado de
+  // buscar()/crear()/actualizar(), donde no hace falta.
+  deudaPendiente?: number;
+}
+
+export interface EstadoCuentaCliente {
+  cliente: Cliente;
+  pagos: PagoVenta[];
+  pendientePorMedio: Record<string, number>;
+  totalPendiente: number;
+}
+
+export function codigoCliente(id: number): string {
+  return `C${String(id).padStart(4, "0")}`;
+}
 
 export interface ItemVenta {
   id: number;
@@ -611,6 +752,15 @@ export interface ItemVenta {
   cantidad: number;
   precioUnitario: number;
   subtotal: number;
+  // Solo en un ítem de Venta Mayorista (ver POST /ventas/:id/items/mayorista):
+  // el precio neto negociado y el % de la categoría aplicado, para poder
+  // mostrar el desglose antes de cobrar. null en cualquier ítem normal.
+  precioNetoUnitario: number | null;
+  porcentajeCobro: number | null;
+  // Solo si esta línea de Venta Mayorista salió de una caja puntual de
+  // Cámara en vez del stock general de sala de venta.
+  cajaCamaraId: number | null;
+  cajaCamara?: CajaCamara | null;
   descuentoTipo: "porcentaje" | "monto_fijo" | null;
   descuentoValor: number | null;
   anulado: boolean;
@@ -626,11 +776,23 @@ export interface PagoVenta {
   venta?: Venta;
   medio: MedioPago;
   monto: number;
+  montoEntregado: number | null;
+  clienteId: number | null;
+  cliente?: Cliente | null;
   clienteNombre: string | null;
   cobrado: boolean;
-  medioCobro: MedioCobro | null;
+  // "condonado" solo puede venir del lado del servidor (ver
+  // POST /creditos/:pagoId/condonar) — cobrarCredito() nunca lo manda como
+  // input, por eso MedioCobro (el tipo del parámetro) se deja acotado a
+  // los medios reales de cobro y acá se amplía aparte.
+  medioCobro: MedioCobro | "condonado" | null;
+  motivoCondonacion: string | null;
   sesionCajaCobroId: number | null;
   usuarioCobroId: number | null;
+  // Solo viene en la respuesta de cobrarCredito()/condonarCredito() (ver
+  // ComprobantePagoCredito) — en el resto de los endpoints basta con
+  // usuarioCobroId.
+  usuarioCobro?: { id: number; nombre: string } | null;
   fechaCobro: string | null;
 }
 
@@ -642,6 +804,11 @@ export interface Venta {
   fecha: string;
   estado: "abierta" | "pagada" | "anulada";
   total: number;
+  canal: string;
+  // "Caja auxiliar" — ver comentario de Venta.esAuxiliar en el schema del
+  // servidor: marca una venta abierta a propósito en paralelo a la
+  // principal, para seguir cobrando mientras otra queda esperando algo.
+  esAuxiliar: boolean;
   comentario: string | null;
   esDespacho: boolean;
   comunaId: number | null;
@@ -653,6 +820,7 @@ export interface Venta {
   usuarioAnulacion?: Usuario | null;
   motivoAnulacion: string | null;
   fechaAnulacion: string | null;
+  origenPedidoWebId: number | null;
   items: ItemVenta[];
   pagos: PagoVenta[];
 }
@@ -681,16 +849,148 @@ export interface SesionCaja {
   motivoAjusteFondo: string | null;
   usuarioAutorizoFondoId: number | null;
   usuarioAutorizoFondo?: Usuario | null;
+  totalTerminalTarjetas: number | null;
+  observacionesCierre: string | null;
+}
+
+export interface RetiroCaja {
+  id: number;
+  sesionCajaId: number;
+  tipo: "retiro" | "ingreso";
+  monto: number;
+  motivo: string;
+  // true solo en el retiro para ir al banco justo antes de cerrar — no
+  // resta del "Resumen de movimientos del día" (ver RetiroCaja.esDepositoBanco
+  // en el schema).
+  esDepositoBanco: boolean;
+  usuarioAutorizoId: number;
+  usuarioAutorizo?: Usuario;
+  fecha: string;
+}
+
+export interface AjusteCuadratura {
+  id: number;
+  sesionCajaId: number;
+  medio: "efectivo" | "tarjeta";
+  direccion: "suma" | "resta";
+  monto: number;
+  motivo: string;
+  usuarioAutorizoId: number;
+  usuarioAutorizo?: Usuario;
+  fecha: string;
+}
+
+export interface ArqueoCaja {
+  id: number;
+  sesionCajaId: number;
+  billetes1000: number;
+  billetes2000: number;
+  billetes5000: number;
+  billetes10000: number;
+  billetes20000: number;
+  monedas1: number;
+  monedas5: number;
+  monedas10: number;
+  monedas50: number;
+  monedas100: number;
+  monedas500: number;
+  fecha: string;
+}
+
+export interface DesgloseEfectivo {
+  billetes1000: number;
+  billetes2000: number;
+  billetes5000: number;
+  billetes10000: number;
+  billetes20000: number;
+  monedas1: number;
+  monedas5: number;
+  monedas10: number;
+  monedas50: number;
+  monedas100: number;
+  monedas500: number;
 }
 
 export interface ResumenSesion {
   sesion: SesionCaja;
   cantidadVentas: number;
+  // N° y monto de la primera y la última venta pagada de la sesión (null
+  // si no hubo ninguna) — para cotejar contra el talonario/rollo físico.
+  boletaInicial: number | null;
+  boletaFinal: number | null;
+  montoBoletaInicial: number | null;
+  montoBoletaFinal: number | null;
   totalVentas: number;
+  cantidadVentasLocal: number;
+  totalVentasLocal: number;
+  cantidadVentasOnline: number;
+  totalVentasOnline: number;
+  cantidadVentasMayorista: number;
+  totalVentasMayorista: number;
+  // Plata que entró HOY por cada medio — mezcla ventas nuevas de hoy con
+  // cobros de créditos/transferencias de otro día (ver comentario en
+  // calcularResumenSesion), así que sirve para calcular efectivoEsperado
+  // pero NO suma exacto a totalVentas. Para mostrar "cuánto se vendió hoy
+  // por medio" usar ventasPorMedio en su lugar.
   totalPorMedio: Record<string, number>;
+  // Cuánto se vendió HOY, clasificado por el medio de cada venta en el
+  // momento de hacerla — esta sí suma exacto a totalVentas, a diferencia de
+  // totalPorMedio.
+  ventasPorMedio: Record<string, number>;
   totalCobrosCredito: number;
+  // Desglose de totalCobrosCredito por cómo se cobró de verdad — a pedido
+  // del usuario, para que el cierre de caja muestre claramente si un
+  // crédito pagado hoy entró como efectivo, tarjeta o transferencia.
+  cobrosCreditoPorMedio: Record<string, number>;
+  totalCobrosTransferencia: number;
+  totalCobrosPedidoWeb: number;
+  totalCobrosMayorista: number;
+  retiros: RetiroCaja[];
+  totalRetiros: number;
+  // Retiros marcados esDepositoBanco (el retiro justo antes de cerrar para
+  // ir al banco) vs el resto ("reales", que sí restan del "Resumen de
+  // movimientos del día" — ver derivarCifras en CerrarCaja.tsx).
+  totalRetiroBancario: number;
+  totalRetirosReales: number;
+  ingresos: RetiroCaja[];
+  totalIngresos: number;
+  ajustes: AjusteCuadratura[];
+  totalAjustesEfectivo: number;
+  totalAjustesTarjeta: number;
+  arqueo: ArqueoCaja | null;
+  // Gastos pagados con la plata de esta sesión (ver Gasto.sesionCajaId) —
+  // gastosPorMedio desglosa por efectivo/transferencia/tarjeta;
+  // totalGastosEfectivo es la parte que ya se restó de efectivoEsperado.
+  gastosPorMedio: Record<string, number>;
+  totalGastos: number;
+  totalGastosEfectivo: number;
   efectivoEsperado: number;
   diferencia: number | null;
+}
+
+export interface Cuadratura {
+  dias: ResumenSesion[];
+  totalGeneral: {
+    fondoFijoInicial: number;
+    totalVentas: number;
+    totalPorMedio: Record<string, number>;
+    ventasPorMedio: Record<string, number>;
+    totalGastos: number;
+    totalGastosEfectivo: number;
+    // Abonos recibidos de verdad (crédito, transferencia, pedido web y
+    // mayorista pendientes que se cobraron, cualquier medio, sin contar
+    // condonados) — para "Saldo final" (ver CerrarCaja.tsx) y "Total
+    // esperado" en Cuadratura.
+    totalAbonosPendientes: number;
+    totalRetiros: number;
+    totalRetiroBancario: number;
+    totalRetirosReales: number;
+    totalIngresos: number;
+    totalAjustesEfectivo: number;
+    totalAjustesTarjeta: number;
+    efectivoEsperado: number;
+    efectivoContado: number;
+  };
 }
 
 export interface PropuestaAsistente {
@@ -739,17 +1039,33 @@ export interface AvisosCriticos {
   stockBajo: { cantidad: number };
   cajasEstancadas: { cantidad: number };
   ajustesPendientesCamara: { cantidad: number };
+  pedidosWebPendientes: { cantidad: number };
+  pedidosOnlinePendientesPago: { cantidad: number };
+  mayoristasPendientesPago: { cantidad: number };
+  lotesCharcuteriaPorVencer: { cantidad: number };
 }
 
 export interface ResultadoEnvioBalanza {
   ip: string;
   exito: boolean;
   error?: string;
+  respuestaAdd?: string;
+  respuestaUpdate?: string;
+}
+
+export interface DetalleEnvioBalanza {
+  plu: string;
+  descripcion: string;
+  precioEnviado: number;
+  unidad: "KGM" | "PCS" | null;
+  incluido: boolean;
+  diasVencimientoEnviados: number;
 }
 
 export interface ResultadoActualizarBalanza {
   cantidadProductos: number;
   resultados: ResultadoEnvioBalanza[];
+  detalle: DetalleEnvioBalanza[];
 }
 
 class ApiError extends Error {}
@@ -837,6 +1153,210 @@ async function del<T>(url: string): Promise<T> {
   return manejarRespuesta<T>(res);
 }
 
+// --- Módulo Charcutería ---
+
+export interface BusinessUnit {
+  id: number;
+  codigo: "carniceria" | "charcuteria";
+  nombre: string;
+  activo: boolean;
+}
+
+export type TipoItemCharcuteria = "materia_prima" | "insumo" | "envase_etiqueta" | "producto_elaborado" | "producto_terminado";
+
+export interface ItemCharcuteria {
+  id: number;
+  codigo: string;
+  nombre: string;
+  tipoItem: TipoItemCharcuteria;
+  unidadMedida: "gramos" | "unidad";
+  stockActual: number;
+  formatoGramos: number | null;
+  productoElaboradoId: number | null;
+  productoElaborado: { id: number; nombre: string } | null;
+  productoEspejoId: number | null;
+  productoEspejo: { id: number; plu: string; precio: number; stockActual: number } | null;
+  linea: "tabla" | "fiestas" | null;
+  categoria: string | null;
+  costoReferencia: number | null;
+  ingredientes: string | null;
+  alergenos: string | null;
+  condicionesConservacion: string | null;
+  vidaUtilDias: number | null;
+  sellosAltoEnTexto: string | null;
+  activo: boolean;
+}
+
+export interface RecetaIngrediente {
+  id: number;
+  itemId: number;
+  item: ItemCharcuteria;
+  cantidadPorLoteBase: number;
+  unidad: "gramos" | "unidad";
+}
+
+export interface Receta {
+  id: number;
+  productoElaboradoId: number;
+  productoElaborado: ItemCharcuteria;
+  version: number;
+  activa: boolean;
+  // null = importada desde el programa anterior, todavía sin confirmar —
+  // no se puede usar para crear un lote (ver POST /charcuteria/lotes).
+  rendimientoEsperadoPct: number | null;
+  dosisSalesCurantesPorKg: number | null;
+  parametrosProceso: string | null;
+  notas: string | null;
+  creadoEn: string;
+  ingredientes: RecetaIngrediente[];
+}
+
+export interface ResultadoImportarRecetas {
+  creadas: {
+    nombre: string;
+    recetaId: number;
+    ingredientesCreados: number;
+    ingredientesReusados: number;
+    ingredientesOmitidos: string[];
+  }[];
+  omitidas: { nombre: string; motivo: string }[];
+}
+
+export interface TransferenciaInterna {
+  id: number;
+  productoOrigenId: number;
+  productoOrigen: { id: number; descripcion: string; plu: string };
+  itemDestinoId: number;
+  itemDestino: ItemCharcuteria;
+  cantidad: number;
+  precioPorKg: number;
+  fecha: string;
+  responsable: { id: number; nombre: string };
+}
+
+export interface LoteInsumoConsumido {
+  id: number;
+  itemId: number;
+  item: ItemCharcuteria;
+  cantidad: number;
+  origenTipo: "transferencia" | "compra";
+  costoUnitarioAlMomento: number;
+}
+
+export interface Envasado {
+  id: number;
+  skuId: number;
+  sku: ItemCharcuteria;
+  cantidadUnidadesGeneradas: number;
+  pesoNetoPorUnidadG: number;
+  pesoRealTotalUsadoG: number;
+  diferenciaPesoG: number;
+  fecha: string;
+}
+
+export interface StockLoteSku {
+  loteId: number;
+  skuId: number;
+  sku: ItemCharcuteria;
+  saldoUnidades: number;
+}
+
+export interface LoteVencimientoCambio {
+  id: number;
+  vencimientoAnterior: string | null;
+  vencimientoNuevo: string;
+  motivo: string;
+  usuario: { id: number; nombre: string };
+  creadoEn: string;
+}
+
+export type EstadoLoteProduccion = "en_proceso" | "terminado" | "envasado" | "cerrado" | "anulado";
+
+export interface LoteProduccion {
+  id: number;
+  codigo: string;
+  recetaId: number;
+  recetaVersion: number;
+  receta: Receta;
+  estado: EstadoLoteProduccion;
+  fechaElaboracion: string;
+  responsable: { id: number; nombre: string };
+  pesoEntradaKg: number | null;
+  pesoSalidaKg: number | null;
+  mermaEsperadaPct: number | null;
+  mermaRealPct: number | null;
+  horasManoObra: number | null;
+  costoHoraManoObra: number | null;
+  parametrosRealesProceso: string | null;
+  fechaVencimiento: string | null;
+  otrosCostosManuales: number | null;
+  costoTotal: number | null;
+  insumosConsumidos: LoteInsumoConsumido[];
+  envasados: Envasado[];
+  stockPorSku: StockLoteSku[];
+  cambiosVencimiento: LoteVencimientoCambio[];
+}
+
+export interface ReporteCostoMargenSku {
+  skuId: number;
+  codigo: string;
+  nombre: string;
+  formatoGramos: number;
+  costoPorUnidad: number | null;
+  precioVenta: number | null;
+  margenPct: number | null;
+  margenRealPct: number | null;
+  saldoUnidades: number;
+}
+
+export interface ReporteCostoMargenLote {
+  loteId: number;
+  codigo: string;
+  estado: EstadoLoteProduccion;
+  productoElaborado: string;
+  fechaElaboracion: string;
+  fechaVencimiento: string | null;
+  pesoEntradaKg: number | null;
+  pesoSalidaKg: number | null;
+  mermaEsperadaPct: number | null;
+  mermaRealPct: number | null;
+  costoTotal: number | null;
+  costoPorKgElaborado: number | null;
+  skus: ReporteCostoMargenSku[];
+}
+
+export interface TrazabilidadLote {
+  lote: { id: number; codigo: string; estado: EstadoLoteProduccion; fechaElaboracion: string; productoElaborado: string };
+  insumos: {
+    item: string;
+    cantidad: number;
+    unidad: "gramos" | "unidad";
+    costoUnitarioAlMomento: number;
+    origenTipo: "transferencia" | "compra";
+    transferencia: { fecha: string; productoOrigen: string; pluOrigen: string } | null;
+  }[];
+  skusGenerados: { sku: string; unidades: number }[];
+}
+
+export interface TrazabilidadItem {
+  item: { id: number; nombre: string; codigo: string };
+  transferencias: { fecha: string; productoOrigen: string; cantidad: number; precioPorKg: number }[];
+  lotesQueLoUsaron: {
+    loteId: number;
+    codigo: string;
+    productoElaborado: string;
+    cantidadUsada: number;
+    ventas: { ventaId: number; fecha: string; producto: string; cantidad: number }[];
+  }[];
+}
+
+export interface ReporteConsolidado {
+  desde: string;
+  hasta: string;
+  porUnidad: { codigo: string; nombre: string; cantidadVentas: number; total: number }[];
+  consolidado: { cantidadVentas: number; total: number };
+}
+
 export const api = {
   usuarios: {
     listar: () => get<Usuario[]>("/api/usuarios"),
@@ -846,16 +1366,25 @@ export const api = {
     listar: () => get<Categoria[]>("/api/categorias"),
     crear: (data: { codigo: string; nombre: string; nivel: 1 | 2 | 3; padreId: number | null }) =>
       post<Categoria>("/api/categorias", data),
+    actualizarPorcentajeCobroMayorista: (id: number, porcentajeCobroMayorista: number) =>
+      put<Categoria>(`/api/categorias/${id}/porcentaje-cobro-mayorista`, { porcentajeCobroMayorista }),
   },
   productos: {
     listar: (
-      params: { buscar?: string; categoriaId?: number; stockNegativo?: boolean; incluirInactivos?: boolean } = {}
+      params: {
+        buscar?: string;
+        categoriaId?: number;
+        stockNegativo?: boolean;
+        incluirInactivos?: boolean;
+        creadoRapido?: boolean;
+      } = {}
     ) => {
       const qs = new URLSearchParams();
       if (params.buscar) qs.set("buscar", params.buscar);
       if (params.categoriaId) qs.set("categoriaId", String(params.categoriaId));
       if (params.stockNegativo) qs.set("stockNegativo", "true");
       if (params.incluirInactivos) qs.set("incluirInactivos", "true");
+      if (params.creadoRapido) qs.set("creadoRapido", "true");
       const query = qs.toString();
       return get<Producto[]>(`/api/productos${query ? `?${query}` : ""}`);
     },
@@ -864,11 +1393,18 @@ export const api = {
     reactivar: (id: number) => post<Producto>(`/api/productos/${id}/reactivar`, {}),
     cambiarPrecioMayor: (id: number, precioMayor: number) =>
       put<Producto>(`/api/productos/${id}/precio-mayor`, { precioMayor }),
-    listarConCosto: (params: { buscar?: string; categoriaId?: number; incluirInactivos?: boolean } = {}) => {
+    cambiarFlagBalanza: (
+      id: number,
+      data: { flagBalanza: FlagBalanza; usuarioId: number; clave: string; motivoAutorizacion?: string }
+    ) => put<Producto>(`/api/productos/${id}/flag-balanza`, data),
+    listarConCosto: (
+      params: { buscar?: string; categoriaId?: number; incluirInactivos?: boolean; creadoRapido?: boolean } = {}
+    ) => {
       const qs = new URLSearchParams();
       if (params.buscar) qs.set("buscar", params.buscar);
       if (params.categoriaId) qs.set("categoriaId", String(params.categoriaId));
       if (params.incluirInactivos) qs.set("incluirInactivos", "true");
+      if (params.creadoRapido) qs.set("creadoRapido", "true");
       qs.set("incluirCosto", "true");
       return get<ProductoConUltimoCosto[]>(`/api/productos?${qs.toString()}`);
     },
@@ -876,12 +1412,20 @@ export const api = {
       const qs = new URLSearchParams();
       if (params.categoriaId) qs.set("categoriaId", String(params.categoriaId));
       const query = qs.toString();
-      return get<ProductoConCosto[]>(`/api/productos/margenes${query ? `?${query}` : ""}`);
+      return get<{ total: number; conCosto: ProductoConCosto[] }>(`/api/productos/margenes${query ? `?${query}` : ""}`);
     },
     crear: (
       data: Omit<
         Producto,
-        "id" | "categoria" | "activo" | "stockActual" | "visibleEnWeb" | "disponibilidadWeb" | "featured" | "lowStock" | "esPack"
+        | "id"
+        | "categoria"
+        | "activo"
+        | "stockActual"
+        | "visibleEnWeb"
+        | "disponibilidadWeb"
+        | "featured"
+        | "lowStock"
+        | "creadoRapido"
       >
     ) => post<Producto>("/api/productos", data),
     actualizar: (
@@ -897,7 +1441,7 @@ export const api = {
         | "disponibilidadWeb"
         | "featured"
         | "lowStock"
-        | "esPack"
+        | "creadoRapido"
       >
     ) => put<Producto>(`/api/productos/${id}`, data),
     eliminar: (id: number) => del<void>(`/api/productos/${id}`),
@@ -910,6 +1454,10 @@ export const api = {
         lowStock?: boolean;
       }
     ) => put<Producto>(`/api/productos/${id}/web`, data),
+    agregarComponenteCombo: (id: number, componenteProductoId: number, cantidad: number) =>
+      post<ProductoConCosto>(`/api/productos/${id}/combo-componentes`, { componenteProductoId, cantidad }),
+    quitarComponenteCombo: (id: number, componenteId: number) =>
+      del<ProductoConCosto>(`/api/productos/${id}/combo-componentes/${componenteId}`),
     categorizarMasivo: (productoIds: number[], categoriaId: number) =>
       post<{ actualizados: number }>("/api/productos/categorizar-masivo", { productoIds, categoriaId }),
     eliminarMasivo: (productoIds: number[]) =>
@@ -939,25 +1487,6 @@ export const api = {
         filas: FilaImportacionCosto[];
       }>(res);
     },
-  },
-  packs: {
-    listar: (incluirInactivos = false) => {
-      const qs = incluirInactivos ? "?incluirInactivos=true" : "";
-      return get<Pack[]>(`/api/packs${qs}`);
-    },
-    obtener: (id: number) => get<Pack>(`/api/packs/${id}`),
-    crear: (data: { plu?: string; descripcion: string; descripcionCorta?: string | null; precio: number; componentes: { productoId: number; cantidad: number }[] }) =>
-      post<Pack>("/api/packs", data),
-    actualizar: (
-      id: number,
-      data: { descripcion: string; descripcionCorta?: string | null; componentes: { productoId: number; cantidad: number }[] }
-    ) => put<Pack>(`/api/packs/${id}`, data),
-    eliminar: (id: number) => del<void>(`/api/packs/${id}`),
-    importarTexto: (texto: string, confirmar: boolean) =>
-      post<{ previsualizacion: boolean; creados?: number; lineas: LineaPackParseada[] }>("/api/packs/importar-texto", {
-        texto,
-        confirmar,
-      }),
   },
   precios: {
     cambiarIndividual: (data: {
@@ -1010,8 +1539,9 @@ export const api = {
   },
   comunas: {
     listar: () => get<Comuna[]>("/api/comunas"),
-    crear: (data: { nombre: string; costoEnvio: number }) => post<Comuna>("/api/comunas", data),
-    actualizar: (id: number, data: { nombre: string; costoEnvio: number }) =>
+    crear: (data: { nombre: string; costoEnvio: number; ordenDespacho?: number | null }) =>
+      post<Comuna>("/api/comunas", data),
+    actualizar: (id: number, data: { nombre: string; costoEnvio: number; ordenDespacho?: number | null }) =>
       put<Comuna>(`/api/comunas/${id}`, data),
     eliminar: (id: number) => del<void>(`/api/comunas/${id}`),
   },
@@ -1026,17 +1556,67 @@ export const api = {
   pedidosWeb: {
     listar: (estado?: "pendiente" | "atendido" | "anulado") =>
       get<PedidoWeb[]>(`/api/pedidos-web${estado ? `?estado=${estado}` : ""}`),
-    marcarAtendido: (id: number, usuarioId: number) =>
-      put<PedidoWeb>(`/api/pedidos-web/${id}/atender`, { usuarioId }),
+    obtener: (id: number) => get<PedidoWeb>(`/api/pedidos-web/${id}`),
+    anular: (id: number, usuarioId: number, clave: string, motivo: string) =>
+      put<PedidoWeb>(`/api/pedidos-web/${id}/anular`, { usuarioId, clave, motivo }),
+    aplicarDescuento: (
+      id: number,
+      usuarioId: number,
+      descuento: { descuentoTipo: "porcentaje" | "monto"; descuentoValor: number; descuentoMotivo: string | null } | null
+    ) =>
+      put<PedidoWeb>(`/api/pedidos-web/${id}/descuento`, {
+        usuarioId,
+        descuentoTipo: descuento?.descuentoTipo ?? null,
+        descuentoValor: descuento?.descuentoValor ?? null,
+        descuentoMotivo: descuento?.descuentoMotivo ?? null,
+      }),
+    agregarRegalo: (id: number, usuarioId: number, productoId: number, cantidad: number) =>
+      post<PedidoWeb>(`/api/pedidos-web/${id}/regalos`, { usuarioId, productoId, cantidad }),
+    quitarRegalo: (id: number, regaloId: number, usuarioId: number) =>
+      delConBody<PedidoWeb>(`/api/pedidos-web/${id}/regalos/${regaloId}`, { usuarioId }),
+    editar: (
+      id: number,
+      usuarioId: number,
+      cambios: { medioPago?: string | null; comunaNombre?: string | null; costoEnvio?: number | null }
+    ) => put<PedidoWeb>(`/api/pedidos-web/${id}/editar`, { usuarioId, ...cambios }),
+    quitarItem: (id: number, indice: number, usuarioId: number) =>
+      delConBody<PedidoWeb>(`/api/pedidos-web/${id}/items/${indice}`, { usuarioId }),
+    editarItem: (
+      id: number,
+      indice: number,
+      usuarioId: number,
+      cambios: { cantidad?: number; instrucciones?: string | null }
+    ) => put<PedidoWeb>(`/api/pedidos-web/${id}/items/${indice}`, { usuarioId, ...cambios }),
+    agregarItem: (
+      id: number,
+      usuarioId: number,
+      productoId: number,
+      cantidad: number,
+      instrucciones?: string | null
+    ) => post<PedidoWeb>(`/api/pedidos-web/${id}/items`, { usuarioId, productoId, cantidad, instrucciones }),
+    sincronizar: () => post<{ nuevos: number }>("/api/pedidos-web/sincronizar", {}),
   },
   inventario: {
-    stock: (soloBajo = false, categoriaId?: number) => {
+    stock: (soloBajo = false, categoriaId?: number, buscar?: string) => {
       const qs = new URLSearchParams();
       if (soloBajo) qs.set("bajo", "true");
       if (categoriaId) qs.set("categoriaId", String(categoriaId));
+      if (buscar) qs.set("buscar", buscar);
       const query = qs.toString();
       return get<ProductoConStock[]>(`/api/inventario/stock${query ? `?${query}` : ""}`);
     },
+    reiniciarPreview: (alcance: "global" | "categoria", categoriaId?: number) => {
+      const qs = new URLSearchParams({ alcance });
+      if (categoriaId) qs.set("categoriaId", String(categoriaId));
+      return get<{ cantidadProductos: number }>(`/api/inventario/reiniciar/preview?${qs.toString()}`);
+    },
+    reiniciar: (data: {
+      alcance: "global" | "categoria";
+      categoriaId?: number;
+      motivo: string;
+      usuarioId: number;
+      clave: string;
+    }) => post<ReinicioInventario>("/api/inventario/reiniciar", data),
     entrada: (data: {
       productoId: number;
       cantidad: number;
@@ -1065,7 +1645,7 @@ export const api = {
       numeroFactura: string;
       fecha?: string;
       usuarioId: number;
-      lineas: { productoId: number; cantidad: number; costoUnitario: number }[];
+      lineas: { productoId: number; cantidad: number; costoUnitario: number; umbralStockBajo?: number | null }[];
     }) => post<{ movimientos: MovimientoInventario[] }>("/api/inventario/entrada-factura", data),
     facturas: (params: { desde?: string; hasta?: string } = {}) => {
       const qs = new URLSearchParams();
@@ -1074,6 +1654,16 @@ export const api = {
       const query = qs.toString();
       return get<FacturaAgrupada[]>(`/api/inventario/facturas${query ? `?${query}` : ""}`);
     },
+    // Corrige el costo unitario de una compra ya registrada (modo "Por
+    // unidad/congelados") — ver PUT /inventario/movimientos/:id/costo.
+    corregirCosto: (
+      movimientoId: number,
+      data: { costoNuevo: number; usuarioId: number; motivo: string; clave: string }
+    ) =>
+      put<{ id: number; movimientoId: number; costoAnterior: number; costoNuevo: number }>(
+        `/api/inventario/movimientos/${movimientoId}/costo`,
+        data
+      ),
   },
   reportes: {
     inventario: (desde?: string, hasta?: string) => {
@@ -1104,6 +1694,13 @@ export const api = {
       const query = qs.toString();
       return get<ReporteDespachos>(`/api/reportes/despachos${query ? `?${query}` : ""}`);
     },
+    utilidad: (desde?: string, hasta?: string) => {
+      const qs = new URLSearchParams();
+      if (desde) qs.set("desde", desde);
+      if (hasta) qs.set("hasta", hasta);
+      const query = qs.toString();
+      return get<ReporteUtilidad>(`/api/reportes/utilidad${query ? `?${query}` : ""}`);
+    },
   },
   caja: {
     estadoClave: () => get<{ configurada: boolean }>("/api/caja/clave-supervisor/estado"),
@@ -1122,39 +1719,119 @@ export const api = {
       usuarioAutorizoId?: number;
     }) => post<SesionCaja>("/api/caja/sesiones", data),
     resumenSesion: (id: number) => get<ResumenSesion>(`/api/caja/sesiones/${id}/resumen`),
-    cerrarSesion: (id: number, data: { efectivoContado: number; usuarioId: number }) =>
-      post<ResumenSesion>(`/api/caja/sesiones/${id}/cerrar`, data),
+    cerrarSesion: (
+      id: number,
+      data: {
+        efectivoContado: number;
+        usuarioId: number;
+        desgloseEfectivo?: DesgloseEfectivo;
+        totalTerminalTarjetas?: number;
+        observacionesCierre?: string;
+      }
+    ) => post<ResumenSesion>(`/api/caja/sesiones/${id}/cerrar`, data),
+    ventasAbiertasDeSesion: (id: number) => get<Venta[]>(`/api/caja/sesiones/${id}/ventas-abiertas`),
+    dividirSesion: (id: number, data: { corte: string; usuarioId: number; clave: string }) =>
+      post<{ sesionAnterior: ResumenSesion; sesionActual: ResumenSesion }>(`/api/caja/sesiones/${id}/dividir`, data),
+    registrarRetiro: (
+      sesionId: number,
+      data: {
+        tipo: "retiro" | "ingreso";
+        monto: number;
+        motivo: string;
+        usuarioId: number;
+        clave: string;
+        esDepositoBanco?: boolean;
+      }
+    ) => post<RetiroCaja>(`/api/caja/sesiones/${sesionId}/retiros`, data),
+    registrarAjusteCuadratura: (
+      sesionId: number,
+      data: {
+        medio: "efectivo" | "tarjeta";
+        direccion: "suma" | "resta";
+        monto: number;
+        motivo: string;
+        usuarioId: number;
+        clave: string;
+      }
+    ) => post<AjusteCuadratura>(`/api/caja/sesiones/${sesionId}/ajustes-cuadratura`, data),
+    cuadratura: (desde: string, hasta: string) =>
+      get<Cuadratura>(`/api/caja/cuadratura?desde=${desde}&hasta=${hasta}`),
     ventaAbierta: () => get<Venta | null>("/api/caja/ventas/abierta"),
+    ventasAbiertas: () => get<Venta[]>("/api/caja/ventas/abiertas"),
     obtenerVenta: (id: number) => get<Venta>(`/api/caja/ventas/${id}`),
-    buscarVentas: (params: { desde?: string; hasta?: string; ventaId?: number } = {}) => {
+    buscarVentas: (
+      params: { desde?: string; hasta?: string; ventaId?: number; sesionCajaId?: number; limit?: number } = {}
+    ) => {
       const qs = new URLSearchParams();
       if (params.desde) qs.set("desde", params.desde);
       if (params.hasta) qs.set("hasta", params.hasta);
       if (params.ventaId) qs.set("ventaId", String(params.ventaId));
+      if (params.sesionCajaId) qs.set("sesionCajaId", String(params.sesionCajaId));
+      if (params.limit) qs.set("limit", String(params.limit));
       const query = qs.toString();
       return get<Venta[]>(`/api/caja/ventas${query ? `?${query}` : ""}`);
     },
-    crearVenta: (usuarioId: number) => post<Venta>("/api/caja/ventas", { usuarioId }),
+    crearVenta: (usuarioId: number, auxiliar?: boolean) =>
+      post<Venta>("/api/caja/ventas", { usuarioId, auxiliar }),
+    crearVentaDesdePedidoWeb: (pedidoId: number, usuarioId: number) =>
+      post<Venta>(`/api/caja/ventas/desde-pedido-web/${pedidoId}`, { usuarioId }),
+    ventaMayoristaAbierta: (usuarioId: number) =>
+      get<Venta | null>(`/api/caja/ventas/mayorista/abierta?usuarioId=${usuarioId}`),
+    crearVentaMayorista: (usuarioId: number) => post<Venta>("/api/caja/ventas/mayorista", { usuarioId }),
+    agregarItemMayorista: (
+      ventaId: number,
+      data: {
+        usuarioId: number;
+        productoId?: number;
+        productoNuevo?: { descripcion: string; categoriaId: number; flagBalanza?: "NORMAL" | "PESABLE" };
+        cantidad: number;
+        precioNetoUnitario: number;
+        origen: "sala_venta" | "camara";
+        cajaCamaraId?: number;
+      }
+    ) => post<Venta>(`/api/caja/ventas/${ventaId}/items/mayorista`, data),
     agregarItem: (ventaId: number, data: { productoId: number; cantidad: number }) =>
       post<Venta>(`/api/caja/ventas/${ventaId}/items`, data),
     escanearCodigo: (ventaId: number, codigo: string) =>
       post<Venta>(`/api/caja/ventas/${ventaId}/items/escanear`, { codigo }),
+    crearProductoRapido: (
+      ventaId: number,
+      data: { codigo: string; descripcion: string; precio: number; categoriaId: number }
+    ) => post<Venta>(`/api/caja/ventas/${ventaId}/items/crear-rapido`, data),
     anularItem: (
       ventaId: number,
       itemId: number,
       data: { clave: string; usuarioId: number; motivo?: string }
     ) => delConBody<Venta>(`/api/caja/ventas/${ventaId}/items/${itemId}`, data),
-    agregarPago: (ventaId: number, data: { medio: MedioPago; monto: number; clienteNombre?: string }) =>
-      post<Venta>(`/api/caja/ventas/${ventaId}/pagos`, data),
+    agregarPago: (
+      ventaId: number,
+      data: {
+        medio: MedioPago;
+        monto: number;
+        clienteId?: number;
+        montoEntregado?: number;
+        // Solo aplica con medio "transferencia" — ver checkbox en
+        // PuntoDeVenta.tsx y el comentario en agregarPagoSchema (server).
+        transferenciaPendiente?: boolean;
+      }
+    ) => post<Venta>(`/api/caja/ventas/${ventaId}/pagos`, data),
     quitarPago: (ventaId: number, pagoId: number) =>
       del<Venta>(`/api/caja/ventas/${ventaId}/pagos/${pagoId}`),
     confirmarVenta: (ventaId: number, usuarioId: number) =>
       post<Venta>(`/api/caja/ventas/${ventaId}/confirmar`, { usuarioId }),
     cancelarVenta: (ventaId: number, data: { clave: string; usuarioId: number; motivo?: string }) =>
       post<Venta>(`/api/caja/ventas/${ventaId}/cancelar`, data),
-    creditosPendientes: () => get<PagoVenta[]>("/api/caja/creditos-pendientes"),
+    creditosPendientes: (medio?: "credito" | "transferencia" | "pedido_web" | "mayorista", clienteId?: number) => {
+      const qs = new URLSearchParams();
+      if (medio) qs.set("medio", medio);
+      if (clienteId) qs.set("clienteId", String(clienteId));
+      const query = qs.toString();
+      return get<PagoVenta[]>(`/api/caja/creditos-pendientes${query ? `?${query}` : ""}`);
+    },
     cobrarCredito: (pagoId: number, data: { medioCobro: MedioCobro; usuarioId: number }) =>
       post<PagoVenta>(`/api/caja/creditos/${pagoId}/cobrar`, data),
+    condonarCredito: (pagoId: number, data: { usuarioId: number; motivo: string; clave: string }) =>
+      post<PagoVenta>(`/api/caja/creditos/${pagoId}/condonar`, data),
     actualizarComentario: (ventaId: number, comentario: string | null) =>
       put<Venta>(`/api/caja/ventas/${ventaId}/comentario`, { comentario }),
     actualizarDespacho: (ventaId: number, data: { esDespacho: boolean; comunaId?: number | null }) =>
@@ -1187,8 +1864,28 @@ export const api = {
     guardarSyncWeb: (data: { webSyncUrl: string; syncApiKey: string }) =>
       post<void>("/api/configuracion/sync-web", data),
   },
+  clientes: {
+    buscar: (texto: string) => get<Cliente[]>(`/api/clientes?buscar=${encodeURIComponent(texto)}`),
+    listar: () => get<Cliente[]>("/api/clientes"),
+    obtener: (id: number) => get<Cliente>(`/api/clientes/${id}`),
+    crear: (data: { nombre: string; telefono?: string | null; rut?: string | null; notas?: string | null }) =>
+      post<Cliente>("/api/clientes", data),
+    actualizar: (
+      id: number,
+      data: { nombre: string; telefono?: string | null; rut?: string | null; notas?: string | null }
+    ) => put<Cliente>(`/api/clientes/${id}`, data),
+    eliminar: (id: number) => del<void>(`/api/clientes/${id}`),
+    estadoCuenta: (id: number) => get<EstadoCuentaCliente>(`/api/clientes/${id}/estado-cuenta`),
+  },
   avisos: {
     obtener: () => get<AvisosCriticos>("/api/avisos"),
+  },
+  whatsapp: {
+    obtenerConfiguracion: () => get<{ numeroDueno: string | null }>("/api/whatsapp/configuracion"),
+    guardarConfiguracion: (numeroDueno: string) =>
+      post<{ numeroDueno: string | null }>("/api/whatsapp/configuracion", { numeroDueno }),
+    resumenPendiente: () =>
+      get<{ pendiente: boolean; mensaje?: string; numeroDueno?: string }>("/api/whatsapp/resumen-pendiente"),
   },
   asistente: {
     enviarMensaje: (mensaje: string, historial: unknown[]) =>
@@ -1200,27 +1897,49 @@ export const api = {
     configuracion: () => get<ConfiguracionBalanza>("/api/balanza/configuracion"),
     guardarConfiguracion: (data: { ip1: string; ip2: string; puerto: number }) =>
       post<ConfiguracionBalanza>("/api/balanza/configuracion", data),
-    actualizar: () => post<ResultadoActualizarBalanza>("/api/balanza/actualizar", {}),
+    // Límite de tiempo propio, más alto que el genérico de post(): el
+    // servidor intenta conectarse a 2 balanzas, dos pasadas cada una
+    // (Add + Update), con hasta 20s de espera por intento — hasta 80s en
+    // el peor caso si una balanza está apagada o no responde. Con el
+    // límite genérico (15s) el aviso de "el programa no respondió a
+    // tiempo" saltaba igual, aunque el servidor sí terminaba bien poco
+    // después, ocultando el resultado real (incluido el detalle de qué
+    // se envió a cada producto).
+    actualizar: () => post<ResultadoActualizarBalanza>("/api/balanza/actualizar", {}, 90000),
   },
   gastos: {
-    listar: (params: { desde?: string; hasta?: string; categoria?: string } = {}) => {
+    listar: (params: { desde?: string; hasta?: string; categoria?: string; soloNegocio?: boolean } = {}) => {
       const qs = new URLSearchParams();
       if (params.desde) qs.set("desde", params.desde);
       if (params.hasta) qs.set("hasta", params.hasta);
       if (params.categoria) qs.set("categoria", params.categoria);
+      if (params.soloNegocio) qs.set("soloNegocio", "true");
       const query = qs.toString();
       return get<Gasto[]>(`/api/gastos${query ? `?${query}` : ""}`);
     },
-    reporte: (desde?: string, hasta?: string) => {
+    reporte: (desde?: string, hasta?: string, soloNegocio?: boolean) => {
       const qs = new URLSearchParams();
       if (desde) qs.set("desde", desde);
       if (hasta) qs.set("hasta", hasta);
+      if (soloNegocio) qs.set("soloNegocio", "true");
       const query = qs.toString();
       return get<ReporteGastos>(`/api/gastos/reporte${query ? `?${query}` : ""}`);
     },
-    crear: (data: { fecha?: string; categoria: string; descripcion?: string | null; monto: number; usuarioId: number }) =>
-      post<Gasto>("/api/gastos", data),
+    crear: (data: {
+      fecha?: string;
+      categoria: string;
+      concepto?: string;
+      descripcion: string;
+      monto: number;
+      medioPago?: MedioPagoGasto;
+      esGastoNegocio?: boolean;
+      usuarioId: number;
+    }) => post<Gasto>("/api/gastos", data),
     eliminar: (id: number) => del<void>(`/api/gastos/${id}`),
+    categorias: (incluirInactivas = false) =>
+      get<CategoriaGasto[]>(`/api/gastos/categorias${incluirInactivas ? "?incluirInactivas=true" : ""}`),
+    crearCategoria: (nombre: string) => post<CategoriaGasto>("/api/gastos/categorias", { nombre }),
+    desactivarCategoria: (id: number) => put<CategoriaGasto>(`/api/gastos/categorias/${id}/desactivar`, {}),
   },
   camara: {
     entradaLote: (data: {
@@ -1323,6 +2042,8 @@ export const api = {
         pesoTotalKg: number;
         costoNetoKg: number;
         usuarioId: number;
+        motivo: string;
+        clave: string;
       }
     ) => put<{ lote: LoteCamara; cajas: CajaCamara[] }>(`/api/camara/lotes/${id}`, data),
     anularLote: (id: number, usuarioId: number, clave: string, motivo: string) =>
@@ -1362,6 +2083,160 @@ export const api = {
       post<PrevisualizacionImportacionCamara>("/api/camara/importar-prototipo/previsualizar", { json }),
     confirmarImportacion: (data: { json: string; usuarioId: number; mapeo: { clave: string; productoId: number | null }[] }) =>
       post<ResultadoImportacionCamara>("/api/camara/importar-prototipo/confirmar", data),
+  },
+  charcuteria: {
+    businessUnits: () => get<BusinessUnit[]>("/api/charcuteria/business-units"),
+    obtenerConfiguracion: () => get<{ id: number; umbralVencimientoDias: number }>("/api/charcuteria/configuracion"),
+    guardarConfiguracion: (umbralVencimientoDias: number) =>
+      put<{ id: number; umbralVencimientoDias: number }>("/api/charcuteria/configuracion", { umbralVencimientoDias }),
+    cambiarRol: (usuarioId: number, clave: string, rol: "admin" | "produccion" | "caja") =>
+      put<Usuario>(`/api/charcuteria/usuarios/${usuarioId}/rol`, { clave, rol }),
+    establecerClavePersonal: (usuarioId: number, claveNueva: string) =>
+      put<void>(`/api/charcuteria/usuarios/${usuarioId}/clave-personal`, { claveNueva }),
+    // Gate de entrada a las secciones sensibles (Configuración, Roles,
+    // Costo y margen) — ver SeccionProtegidaCharcuteria.
+    verificarClaveSensible: (clave: string) => post<void>("/api/charcuteria/verificar-clave-sensible", { clave }),
+
+    items: {
+      listar: (params: { tipoItem?: TipoItemCharcuteria; buscar?: string; incluirInactivos?: boolean } = {}) => {
+        const qs = new URLSearchParams();
+        if (params.tipoItem) qs.set("tipoItem", params.tipoItem);
+        if (params.buscar) qs.set("buscar", params.buscar);
+        if (params.incluirInactivos) qs.set("incluirInactivos", "true");
+        const query = qs.toString();
+        return get<ItemCharcuteria[]>(`/api/charcuteria/items${query ? `?${query}` : ""}`);
+      },
+      obtener: (id: number) => get<ItemCharcuteria>(`/api/charcuteria/items/${id}`),
+      crear: (data: {
+        usuarioId: number;
+        codigo: string;
+        nombre: string;
+        tipoItem: TipoItemCharcuteria;
+        unidadMedida?: "gramos" | "unidad";
+        costoReferencia?: number | null;
+        ingredientes?: string | null;
+        alergenos?: string | null;
+        condicionesConservacion?: string | null;
+        vidaUtilDias?: number | null;
+        sellosAltoEnTexto?: string | null;
+        formatoGramos?: number | null;
+        productoElaboradoId?: number | null;
+        linea?: "tabla" | "fiestas" | null;
+        categoria?: string | null;
+        precioVenta?: number;
+        productoExistenteId?: number | null;
+      }) => post<ItemCharcuteria>("/api/charcuteria/items", data),
+      editar: (id: number, data: Record<string, unknown> & { usuarioId: number }) =>
+        put<ItemCharcuteria>(`/api/charcuteria/items/${id}`, data),
+      eliminar: (id: number) => del<void>(`/api/charcuteria/items/${id}`),
+      ajustarStock: (id: number, data: { tipo: "entrada" | "salida"; cantidad: number; usuarioId: number }) =>
+        post<ItemCharcuteria>(`/api/charcuteria/items/${id}/ajuste-stock`, data),
+    },
+    // Productos de carnicería que se pueden vincular como espejo de un SKU
+    // nuevo (ej. el Pastrami que ya existía antes de este módulo) — para
+    // no duplicarlos, ver POST /items con productoExistenteId.
+    productosVinculables: (buscar: string) =>
+      get<Producto[]>(`/api/charcuteria/productos-vinculables?buscar=${encodeURIComponent(buscar)}`),
+
+    recetas: {
+      listar: (params: { productoElaboradoId?: number; soloActivas?: boolean } = {}) => {
+        const qs = new URLSearchParams();
+        if (params.productoElaboradoId) qs.set("productoElaboradoId", String(params.productoElaboradoId));
+        if (params.soloActivas) qs.set("soloActivas", "true");
+        const query = qs.toString();
+        return get<Receta[]>(`/api/charcuteria/recetas${query ? `?${query}` : ""}`);
+      },
+      obtener: (id: number) => get<Receta>(`/api/charcuteria/recetas/${id}`),
+      crear: (data: {
+        usuarioId: number;
+        productoElaboradoId: number;
+        rendimientoEsperadoPct: number;
+        dosisSalesCurantesPorKg?: number | null;
+        parametrosProceso?: string | null;
+        notas?: string | null;
+        ingredientes: { itemId: number; cantidadPorLoteBase: number; unidad: "gramos" | "unidad" }[];
+      }) => post<Receta>("/api/charcuteria/recetas", data),
+      // Importa el archivo JSON exportado por el programa anterior — ver
+      // comentario en server/routes/charcuteriaRecetas.ts para el detalle
+      // de qué trae y qué se deja afuera (las "pruebas" no se importan).
+      importarJson: (usuarioId: number, datos: unknown) =>
+        post<ResultadoImportarRecetas>("/api/charcuteria/recetas/importar-json", { usuarioId, datos }),
+    },
+
+    transferencias: {
+      listar: (itemDestinoId?: number) =>
+        get<TransferenciaInterna[]>(`/api/charcuteria/transferencias${itemDestinoId ? `?itemDestinoId=${itemDestinoId}` : ""}`),
+      precioSugerido: (productoOrigenId: number, itemDestinoId: number) =>
+        get<{ sugerido: number | null; configurado: boolean }>(
+          `/api/charcuteria/transferencias/precio-sugerido?productoOrigenId=${productoOrigenId}&itemDestinoId=${itemDestinoId}`
+        ),
+      crear: (data: {
+        usuarioId: number;
+        productoOrigenId: number;
+        itemDestinoId: number;
+        cantidad: number;
+        precioPorKg?: number;
+      }) => post<TransferenciaInterna>("/api/charcuteria/transferencias", data),
+    },
+
+    lotes: {
+      listar: (estado?: EstadoLoteProduccion) => get<LoteProduccion[]>(`/api/charcuteria/lotes${estado ? `?estado=${estado}` : ""}`),
+      obtener: (id: number) => get<LoteProduccion>(`/api/charcuteria/lotes/${id}`),
+      crear: (usuarioId: number, recetaId: number) => post<LoteProduccion>("/api/charcuteria/lotes", { usuarioId, recetaId }),
+      agregarInsumo: (
+        loteId: number,
+        data: { usuarioId: number; itemId: number; cantidad: number; origenTipo?: "transferencia" | "compra" }
+      ) => post<LoteProduccion>(`/api/charcuteria/lotes/${loteId}/insumos`, data),
+      cerrar: (
+        loteId: number,
+        data: {
+          usuarioId: number;
+          pesoSalidaKg: number;
+          pesoEntradaKg?: number;
+          horasManoObra?: number;
+          costoHoraManoObra?: number;
+          otrosCostosManuales?: number;
+          parametrosRealesProceso?: string | null;
+        }
+      ) => put<LoteProduccion>(`/api/charcuteria/lotes/${loteId}/cerrar`, data),
+      editarVencimiento: (
+        loteId: number,
+        data: { usuarioId: number; clave: string; vencimientoNuevo: string; motivo: string }
+      ) => put<LoteProduccion>(`/api/charcuteria/lotes/${loteId}/vencimiento`, data),
+      anular: (loteId: number, data: { usuarioId: number; clave: string }) =>
+        put<LoteProduccion>(`/api/charcuteria/lotes/${loteId}/anular`, data),
+      envasar: (
+        loteId: number,
+        data: {
+          usuarioId: number;
+          skuId: number;
+          cantidadUnidadesGeneradas: number;
+          pesoRealTotalUsadoG: number;
+          envaseItemId?: number;
+          envasesConsumidos?: number;
+          etiquetaItemId?: number;
+          etiquetasConsumidas?: number;
+        }
+      ) => post<Envasado>(`/api/charcuteria/lotes/${loteId}/envasar`, data),
+      cerrarDefinitivo: (loteId: number, usuarioId: number) =>
+        put<LoteProduccion>(`/api/charcuteria/lotes/${loteId}/cerrar-definitivo`, { usuarioId }),
+    },
+
+    reportes: {
+      costoMargen: () => get<ReporteCostoMargenLote[]>("/api/charcuteria/reportes/costo-margen"),
+      trazabilidadLote: (loteId: number) =>
+        get<TrazabilidadLote>(`/api/charcuteria/reportes/trazabilidad/lote/${loteId}`),
+      trazabilidadItem: (itemId: number) =>
+        get<TrazabilidadItem>(`/api/charcuteria/reportes/trazabilidad/item/${itemId}`),
+      trazabilidadItemCsvUrl: (itemId: number) => `/api/charcuteria/reportes/trazabilidad/item/${itemId}/csv`,
+      consolidado: (desde?: string, hasta?: string) => {
+        const qs = new URLSearchParams();
+        if (desde) qs.set("desde", desde);
+        if (hasta) qs.set("hasta", hasta);
+        const query = qs.toString();
+        return get<ReporteConsolidado>(`/api/charcuteria/reportes/consolidado${query ? `?${query}` : ""}`);
+      },
+    },
   },
 };
 

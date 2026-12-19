@@ -2,7 +2,14 @@ import { useEffect, useState } from "react";
 import { api, type EstadoRespaldo } from "../api";
 import { manejarEnterComoTab } from "../hooks/useEnterNavigation";
 import { modoCajaActivo, setModoCajaActivo } from "../lib/modoCaja";
-import { obtenerImpresoraBoletas, setImpresoraBoletas, obtenerImpresoraEtiquetas, setImpresoraEtiquetas } from "../lib/impresoras";
+import {
+  obtenerImpresoraBoletas,
+  setImpresoraBoletas,
+  obtenerImpresoraEtiquetas,
+  setImpresoraEtiquetas,
+  obtenerImpresoraPedidosWeb,
+  setImpresoraPedidosWeb,
+} from "../lib/impresoras";
 import type { ImpresoraDisponible } from "../electron";
 import ModalAlerta from "../components/ModalAlerta";
 import { mostrarToast } from "../lib/toast";
@@ -21,12 +28,19 @@ export default function Configuracion() {
   const [errorSyncWeb, setErrorSyncWeb] = useState<string | null>(null);
   const [mensajeSyncWeb, setMensajeSyncWeb] = useState<string | null>(null);
   const [guardandoSyncWeb, setGuardandoSyncWeb] = useState(false);
+  const [numeroDueno, setNumeroDueno] = useState("");
+  const [errorWhatsapp, setErrorWhatsapp] = useState<string | null>(null);
+  const [mensajeWhatsapp, setMensajeWhatsapp] = useState<string | null>(null);
+  const [guardandoWhatsapp, setGuardandoWhatsapp] = useState(false);
   const [direccionRed, setDireccionRed] = useState<{ direcciones: string[]; puerto: number } | null>(null);
   const [modoCaja, setModoCaja] = useState(() => modoCajaActivo());
   const [impresoras, setImpresoras] = useState<ImpresoraDisponible[] | null>(null);
   const [impresoraBoletas, setImpresoraBoletasState] = useState(() => obtenerImpresoraBoletas() ?? PREDETERMINADA);
   const [impresoraEtiquetas, setImpresoraEtiquetasState] = useState(
     () => obtenerImpresoraEtiquetas() ?? PREDETERMINADA
+  );
+  const [impresoraPedidosWeb, setImpresoraPedidosWebState] = useState(
+    () => obtenerImpresoraPedidosWeb() ?? PREDETERMINADA
   );
   const [estadoRespaldo, setEstadoRespaldo] = useState<EstadoRespaldo | null>(null);
   const [rutaUsbInput, setRutaUsbInput] = useState("");
@@ -73,7 +87,30 @@ export default function Configuracion() {
         if (r.webSyncUrl) setSyncWebUrl(r.webSyncUrl);
       })
       .catch((e) => setErrorSyncWeb(e.message));
+    api.whatsapp
+      .obtenerConfiguracion()
+      .then((r) => setNumeroDueno(r.numeroDueno ?? ""))
+      .catch((e) => setErrorWhatsapp(e.message));
   }, []);
+
+  async function guardarWhatsapp(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorWhatsapp(null);
+    setMensajeWhatsapp(null);
+    if (!numeroDueno.trim()) {
+      setErrorWhatsapp("Falta el número de WhatsApp");
+      return;
+    }
+    setGuardandoWhatsapp(true);
+    try {
+      await api.whatsapp.guardarConfiguracion(numeroDueno.trim());
+      setMensajeWhatsapp("Guardado");
+    } catch (e) {
+      setErrorWhatsapp((e as Error).message);
+    } finally {
+      setGuardandoWhatsapp(false);
+    }
+  }
 
   async function elegirCarpetaUsb() {
     const carpeta = await window.electronAPI?.elegirCarpeta();
@@ -206,9 +243,9 @@ export default function Configuracion() {
         <h2>Modo caja exclusiva</h2>
         <p className="ayuda">
           Pensado para un PC que se usa solo para cobrar (ej. el mesón de atención): esconde el resto del menú
-          (Productos, Inventario, Reportes, etc.) y deja solo Caja, Créditos y esta pantalla de Configuración —
-          así se puede volver a desactivarlo cuando haga falta. Es una preferencia de <strong>este PC</strong>{" "}
-          nada más (no afecta a otros equipos ni queda guardada en la base de datos).
+          (Productos, Inventario, Reportes, etc.) y deja solo Caja, Créditos, Pedidos web y esta pantalla de
+          Configuración — así se puede volver a desactivarlo cuando haga falta. Es una preferencia de{" "}
+          <strong>este PC</strong> nada más (no afecta a otros equipos ni queda guardada en la base de datos).
         </p>
         <label className="fila-inline">
           <input type="checkbox" checked={modoCaja} onChange={(e) => cambiarModoCaja(e.target.checked)} />
@@ -305,11 +342,13 @@ export default function Configuracion() {
         <section className="tarjeta">
           <h2>Impresoras</h2>
           <p className="ayuda">
-            Elige qué impresora usar para las boletas y para las etiquetas de cámara en <strong>este PC</strong>{" "}
-            (pueden ser la misma o distintas). Si dejas "La predeterminada de Windows", el sistema manda el
-            trabajo a la que esté puesta como predeterminada — que no siempre es la que se espera si hay más de
-            una impresora conectada (o alguna virtual, como "Microsoft Print to PDF"). Elegirla acá evita esa
-            confusión.
+            Elige qué impresora usar para las boletas, las etiquetas de cámara y los pedidos web en{" "}
+            <strong>este PC</strong> (pueden ser la misma o distintas — por ejemplo, si revisas Pedidos web desde el
+            PC servidor, acá puedes apuntar a la impresora que esté conectada a ese equipo, sin depender de la
+            impresora de boletas del mesón). Si dejas "La predeterminada de Windows", el sistema manda el trabajo a
+            la que esté puesta como predeterminada — que no siempre es la que se espera si hay más de una
+            impresora conectada (o alguna virtual, como "Microsoft Print to PDF"), o directamente no imprime nada
+            si este equipo no tiene ninguna impresora conectada. Elegirla acá evita esa confusión.
           </p>
           <p className="ayuda">
             Si la impresora elegida no soporta imprimir sin diálogo (pasa con algunas impresoras térmicas), el
@@ -347,6 +386,24 @@ export default function Configuracion() {
                   onChange={(e) => {
                     setImpresoraEtiquetasState(e.target.value);
                     setImpresoraEtiquetas(e.target.value === PREDETERMINADA ? null : e.target.value);
+                  }}
+                >
+                  <option value={PREDETERMINADA}>La predeterminada de Windows</option>
+                  {impresoras.map((imp) => (
+                    <option key={imp.name} value={imp.name}>
+                      {imp.displayName || imp.name}
+                      {imp.isDefault ? " (predeterminada)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Pedidos web
+                <select
+                  value={impresoraPedidosWeb}
+                  onChange={(e) => {
+                    setImpresoraPedidosWebState(e.target.value);
+                    setImpresoraPedidosWeb(e.target.value === PREDETERMINADA ? null : e.target.value);
                   }}
                 >
                   <option value={PREDETERMINADA}>La predeterminada de Windows</option>
@@ -434,6 +491,33 @@ export default function Configuracion() {
           <div className="acciones-formulario">
             <button type="submit" className="boton boton-primario" disabled={guardandoSyncWeb}>
               {guardandoSyncWeb ? "Guardando..." : "Guardar"}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section className="tarjeta">
+        <h2>Resumen diario por WhatsApp</h2>
+        <p className="ayuda">
+          Pasadas las 15:30, mientras el programa esté abierto, se abre WhatsApp solo con el resumen del día (total
+          vendido, cantidad de ventas, más vendidos) ya escrito, listo para mandar al número de abajo — falta un
+          clic tuyo en "Enviar" dentro de WhatsApp, no sale sin que nadie lo toque.
+        </p>
+        {errorWhatsapp && <ModalAlerta mensaje={errorWhatsapp} onCerrar={() => setErrorWhatsapp(null)} />}
+        {mensajeWhatsapp && <p className="exito">{mensajeWhatsapp}</p>}
+
+        <form onSubmit={guardarWhatsapp} onKeyDown={manejarEnterComoTab} className="formulario">
+          <label>
+            Número de WhatsApp del dueño
+            <input
+              value={numeroDueno}
+              onChange={(e) => setNumeroDueno(e.target.value)}
+              placeholder="ej. 56912345678 (con código de país, sin +)"
+            />
+          </label>
+          <div className="acciones-formulario">
+            <button type="submit" className="boton boton-primario" disabled={guardandoWhatsapp}>
+              {guardandoWhatsapp ? "Guardando..." : "Guardar"}
             </button>
           </div>
         </form>

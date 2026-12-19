@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db";
-import { actualizarBalanzas } from "../lib/balanza";
+import { actualizarBalanzas, detalleEnvio } from "../lib/balanza";
 
 export const balanzaRouter = Router();
 
@@ -38,20 +38,23 @@ balanzaRouter.post("/configuracion", async (req, res) => {
 balanzaRouter.post("/actualizar", async (_req, res) => {
   const config = await obtenerOConfigDefault();
 
+  // businessUnitId: 1 excluye a propósito los productos "espejo" de
+  // charcutería (ver ItemCharcuteria.productoEspejoId) — esta balanza es la
+  // del mesón de carnicería, y el módulo de charcutería no toca este envío
+  // para no cambiar nada del funcionamiento actual.
   const productos = await prisma.producto.findMany({
-    where: { activo: true, flagBalanza: { in: ["PESABLE", "IMPORTE"] } },
+    where: { activo: true, flagBalanza: { in: ["PESABLE", "IMPORTE"] }, businessUnitId: 1 },
   });
 
-  const resultados = await actualizarBalanzas(
-    [config.ip1, config.ip2],
-    config.puerto,
-    productos.map((p) => ({
-      plu: p.plu,
-      descripcion: p.descripcion,
-      precio: p.precio,
-      flagBalanza: p.flagBalanza,
-    }))
-  );
+  const productosParaBalanza = productos.map((p) => ({
+    plu: p.plu,
+    descripcion: p.descripcion,
+    precio: p.precio,
+    flagBalanza: p.flagBalanza,
+    duracion: p.duracion,
+  }));
 
-  res.json({ cantidadProductos: productos.length, resultados });
+  const resultados = await actualizarBalanzas([config.ip1, config.ip2], config.puerto, productosParaBalanza);
+
+  res.json({ cantidadProductos: productos.length, resultados, detalle: detalleEnvio(productosParaBalanza) });
 });

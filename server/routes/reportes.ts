@@ -1,31 +1,8 @@
 import { Router } from "express";
 import { prisma } from "../db";
+import { productosConCostoEfectivo } from "./productos";
 
 export const reportesRouter = Router();
-
-// Mapa productoId → categoría raíz (nivel 1), armado con una sola consulta
-// a la tabla de categorías (chica) en vez de una consulta por producto —
-// mismo patrón ya usado para el costo en "Mejor margen"/Productos. Se usa
-// para agrupar ventas por categoría en el reporte completo (ver más abajo).
-async function construirMapaCategoriaRaizPorProducto(): Promise<Map<number, { id: number; nombre: string }>> {
-  const categorias = await prisma.categoria.findMany({ select: { id: true, nombre: true, padreId: true } });
-  const porId = new Map(categorias.map((c) => [c.id, c]));
-
-  function raizDe(categoriaId: number): { id: number; nombre: string } {
-    let actual = porId.get(categoriaId)!;
-    while (actual.padreId !== null) {
-      actual = porId.get(actual.padreId)!;
-    }
-    return { id: actual.id, nombre: actual.nombre };
-  }
-
-  const productos = await prisma.producto.findMany({ select: { id: true, categoriaId: true } });
-  const mapa = new Map<number, { id: number; nombre: string }>();
-  for (const p of productos) {
-    mapa.set(p.id, raizDe(p.categoriaId));
-  }
-  return mapa;
-}
 
 const TREINTA_DIAS_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -65,18 +42,67 @@ function rangoFechas(query: Record<string, unknown>): { desde: Date; hasta: Date
   return rangoFechasDesdeTexto(query.desde, query.hasta);
 }
 
+// "YYYY-MM-DD" en hora LOCAL (no toISOString(), que es UTC y puede correr
+// una venta de las 23:xx hacia el día siguiente) — para agrupar ventas por
+// día calendario tal como las ve el usuario.
+function formatoFechaLocal(fecha: Date): string {
+  const anio = fecha.getFullYear();
+  const mes = String(fecha.getMonth() + 1).padStart(2, "0");
+  const dia = String(fecha.getDate()).padStart(2, "0");
+  return `${anio}-${mes}-${dia}`;
+}
+
 export async function calcularReporteVentas(desdeTexto?: unknown, hastaTexto?: unknown) {
   const { desde, hasta } = rangoFechasDesdeTexto(desdeTexto, hastaTexto);
 
   const items = await prisma.itemVenta.findMany({
     where: { anulado: false, venta: { estado: "pagada", fecha: { gte: desde, lte: hasta } } },
-    include: { producto: true },
+    include: { producto: { include: { categoria: true } } },
   });
   const ventasEnRango = await prisma.venta.findMany({
     where: { estado: "pagada", fecha: { gte: desde, lte: hasta } },
   });
 
   const totalVentas = ventasEnRango.reduce((s, v) => s + v.total, 0);
+
+  // Separado por canal (ver Venta.canal) — a pedido del usuario, para
+  // distinguir de un vistazo cuánto se vendió en el mesón, cuánto online
+  // (Caja Online) y cuánto al por mayor (Venta Mayorista), sin tener que
+  // revisar venta por venta. "local" agrupa el canal por defecto más
+  // cualquier valor viejo/no usado (ej. "whatsapp", "corporativo"), para
+  // que las tres cifras siempre sumen el total exacto.
+  const ventasOnline = ventasEnRango.filter((v) => v.canal === "online");
+  const cantidadVentasOnline = ventasOnline.length;
+  const totalVentasOnline = ventasOnline.reduce((s, v) => s + v.total, 0);
+
+  // Detalle de ventas por internet (ítem 5 del pedido del usuario) — a
+  // diferencia de las cifras de arriba (solo el total), esto lista cada
+  // venta de Caja Online por separado para poder revisarlas una por una en
+  // el rango de fechas elegido.
+  const itemsPorVentaOnline = await prisma.itemVenta.findMany({
+    where: { anulado: false, venta: { estado: "pagada", canal: "online", fecha: { gte: desde, lte: hasta } } },
+    select: { ventaId: true },
+  });
+  const cantidadItemsPorVenta = new Map<number, number>();
+  for (const i of itemsPorVentaOnline) {
+    cantidadItemsPorVenta.set(i.ventaId, (cantidadItemsPorVenta.get(i.ventaId) ?? 0) + 1);
+  }
+  const ventasOnlineDetalle = ventasOnline
+    .map((v) => ({
+      id: v.id,
+      fecha: v.fecha.toISOString(),
+      total: v.total,
+      cantidadItems: cantidadItemsPorVenta.get(v.id) ?? 0,
+    }))
+    .sort((a, b) => b.fecha.localeCompare(a.fecha));
+
+  const ventasMayorista = ventasEnRango.filter((v) => v.canal === "mayorista");
+  const cantidadVentasMayorista = ventasMayorista.length;
+  const totalVentasMayorista = ventasMayorista.reduce((s, v) => s + v.total, 0);
+
+  const ventasLocal = ventasEnRango.filter((v) => v.canal !== "online" && v.canal !== "mayorista");
+  const cantidadVentasLocal = ventasLocal.length;
+  const totalVentasLocal = ventasLocal.reduce((s, v) => s + v.total, 0);
 
   const porProducto = new Map<
     number,
@@ -100,82 +126,113 @@ export async function calcularReporteVentas(desdeTexto?: unknown, hastaTexto?: u
   const masVendidosPorIngreso = Array.from(porProducto.values())
     .sort((a, b) => b.ingreso - a.ingreso)
     .slice(0, 10);
+  // "Menos vendidos" (nuevo, ítem 5 del pedido del usuario) — entre los que
+  // SÍ tuvieron alguna venta en el período (cantidad > 0): un producto sin
+  // ninguna venta no es "el menos vendido", es un caso distinto (nunca se
+  // vendió), que este reporte no intenta cubrir.
+  const menosVendidosPorCantidad = Array.from(porProducto.values())
+    .filter((p) => p.cantidad > 0)
+    .sort((a, b) => a.cantidad - b.cantidad)
+    .slice(0, 10);
 
-  // Desglose COMPLETO por categoría — a pedido del usuario, que necesita
-  // ver el % de venta de TODOS los productos agrupados por categoría (ej.
-  // "qué cortes se venden más"), no solo un top 5/10 como los de arriba.
-  const categoriaPorProducto = await construirMapaCategoriaRaizPorProducto();
-  const totalCantidad = Array.from(porProducto.values()).reduce((s, p) => s + p.cantidad, 0);
-  const totalIngresoItems = Array.from(porProducto.values()).reduce((s, p) => s + p.ingreso, 0);
-
-  const porCategoriaMapa = new Map<
-    number,
-    {
-      categoriaId: number;
-      categoriaNombre: string;
-      cantidad: number;
-      ingreso: number;
-      productos: { productoId: number; plu: string; descripcion: string; cantidad: number; ingreso: number }[];
+  // Ventas por categoría (agrupadas por la categoría RAÍZ, nivel 1 — ej.
+  // Vacuno/Cerdo/Pollo — no la subcategoría directa del producto, que puede
+  // ser de nivel 2/3 y daría demasiadas filas para que el desglose sirva de
+  // un vistazo) — a pedido del usuario, para ver de un vistazo qué rubro
+  // mueve más plata, sin tener que sumarlo a mano desde el ranking de
+  // productos individuales.
+  const todasCategorias = await prisma.categoria.findMany({ select: { id: true, nombre: true, padreId: true } });
+  const categoriaPorId = new Map(todasCategorias.map((c) => [c.id, c]));
+  const raizCache = new Map<number, string>();
+  function categoriaRaizNombre(categoriaId: number): string {
+    const cacheada = raizCache.get(categoriaId);
+    if (cacheada) return cacheada;
+    let actual = categoriaPorId.get(categoriaId);
+    while (actual?.padreId != null) {
+      actual = categoriaPorId.get(actual.padreId);
     }
-  >();
-  for (const p of porProducto.values()) {
-    const raiz = categoriaPorProducto.get(p.productoId) ?? { id: 0, nombre: "Sin categorizar" };
-    const actual = porCategoriaMapa.get(raiz.id) ?? {
-      categoriaId: raiz.id,
-      categoriaNombre: raiz.nombre,
-      cantidad: 0,
-      ingreso: 0,
-      productos: [],
-    };
-    actual.cantidad += p.cantidad;
-    actual.ingreso += p.ingreso;
-    actual.productos.push({
-      productoId: p.productoId,
-      plu: p.plu,
-      descripcion: p.descripcion,
-      cantidad: p.cantidad,
-      ingreso: p.ingreso,
-    });
-    porCategoriaMapa.set(raiz.id, actual);
+    const nombre = actual?.nombre ?? "Sin categoría";
+    raizCache.set(categoriaId, nombre);
+    return nombre;
   }
 
-  const ventasPorCategoria = Array.from(porCategoriaMapa.values())
+  const porCategoriaMapa = new Map<string, { categoria: string; cantidad: number; ingreso: number }>();
+  // Top productos DENTRO de cada categoría (ítem 5 del pedido del usuario:
+  // poder hacer clic en una categoría, ej. "Vacuno", y ver su detalle) — el
+  // ranking global (masVendidosPorCantidad/Ingreso) no sirve para esto
+  // porque un producto fuerte en una categoría chica puede no entrar nunca
+  // al top 10 general.
+  const productosPorCategoriaMapa = new Map<string, Map<number, { productoId: number; plu: string; descripcion: string; cantidad: number; ingreso: number }>>();
+  for (const i of items) {
+    const nombre = categoriaRaizNombre(i.producto.categoriaId);
+    const actual = porCategoriaMapa.get(nombre) ?? { categoria: nombre, cantidad: 0, ingreso: 0 };
+    actual.cantidad += i.cantidad;
+    actual.ingreso += i.subtotal;
+    porCategoriaMapa.set(nombre, actual);
+
+    const productosDeCategoria = productosPorCategoriaMapa.get(nombre) ?? new Map();
+    const productoActual = productosDeCategoria.get(i.productoId) ?? {
+      productoId: i.productoId,
+      plu: i.producto.plu,
+      descripcion: i.producto.descripcion,
+      cantidad: 0,
+      ingreso: 0,
+    };
+    productoActual.cantidad += i.cantidad;
+    productoActual.ingreso += i.subtotal;
+    productosDeCategoria.set(i.productoId, productoActual);
+    productosPorCategoriaMapa.set(nombre, productosDeCategoria);
+  }
+  const porCategoria = Array.from(porCategoriaMapa.values())
     .map((c) => ({
-      categoriaId: c.categoriaId,
-      categoriaNombre: c.categoriaNombre,
-      cantidad: c.cantidad,
-      ingreso: c.ingreso,
-      porcentajeCantidadTotal: totalCantidad > 0 ? (c.cantidad / totalCantidad) * 100 : 0,
-      porcentajeIngresoTotal: totalIngresoItems > 0 ? (c.ingreso / totalIngresoItems) * 100 : 0,
-      productos: c.productos
-        .map((p) => ({
-          ...p,
-          porcentajeCantidadCategoria: c.cantidad > 0 ? (p.cantidad / c.cantidad) * 100 : 0,
-          porcentajeIngresoCategoria: c.ingreso > 0 ? (p.ingreso / c.ingreso) * 100 : 0,
-          porcentajeCantidadTotal: totalCantidad > 0 ? (p.cantidad / totalCantidad) * 100 : 0,
-          porcentajeIngresoTotal: totalIngresoItems > 0 ? (p.ingreso / totalIngresoItems) * 100 : 0,
-        }))
-        .sort((a, b) => b.ingreso - a.ingreso),
+      ...c,
+      masVendidos: Array.from(productosPorCategoriaMapa.get(c.categoria)?.values() ?? [])
+        .sort((a, b) => b.ingreso - a.ingreso)
+        .slice(0, 5),
     }))
     .sort((a, b) => b.ingreso - a.ingreso);
+
+  // Evolución diaria — a pedido del usuario, para graficar cómo se mueven
+  // las ventas día a día en el rango elegido (no solo el total acumulado).
+  const porDiaMapa = new Map<string, { cantidadVentas: number; totalVentas: number }>();
+  for (const v of ventasEnRango) {
+    const clave = formatoFechaLocal(v.fecha);
+    const actual = porDiaMapa.get(clave) ?? { cantidadVentas: 0, totalVentas: 0 };
+    actual.cantidadVentas += 1;
+    actual.totalVentas += v.total;
+    porDiaMapa.set(clave, actual);
+  }
+  const porDia = Array.from(porDiaMapa.entries())
+    .map(([fecha, datos]) => ({ fecha, ...datos }))
+    .sort((a, b) => a.fecha.localeCompare(b.fecha));
 
   return {
     desde: desde.toISOString(),
     hasta: hasta.toISOString(),
     cantidadVentas: ventasEnRango.length,
     totalVentas,
+    cantidadVentasLocal,
+    totalVentasLocal,
+    cantidadVentasOnline,
+    totalVentasOnline,
+    ventasOnlineDetalle,
+    cantidadVentasMayorista,
+    totalVentasMayorista,
     masVendidosPorCantidad,
     masVendidosPorIngreso,
-    ventasPorCategoria,
+    menosVendidosPorCantidad,
+    porCategoria,
+    porDia,
   };
 }
 
-reportesRouter.get("/inventario", async (req, res) => {
-  const { desde, hasta } = rangoFechas(req.query as Record<string, unknown>);
+export async function calcularReporteInventario(desdeTexto?: unknown, hastaTexto?: unknown) {
+  const { desde, hasta } = rangoFechasDesdeTexto(desdeTexto, hastaTexto);
 
   const movimientos = await prisma.movimientoInventario.findMany({
     where: { fecha: { gte: desde, lte: hasta } },
-    include: { producto: true },
+    include: { producto: true, proveedor: true },
+    orderBy: { fecha: "desc" },
   });
 
   const entradasTotal = movimientos
@@ -206,13 +263,69 @@ reportesRouter.get("/inventario", async (req, res) => {
     .sort((a, b) => b.cantidad - a.cantidad)
     .slice(0, 10);
 
-  res.json({
+  // Compras — de dos fuentes distintas, ambas cuentan como "compra" para
+  // todo el resto de Reportes (resumen, pestaña Compras, comparaciones):
+  // - "factura": entradas de inventario con motivo "compra" — hoy eso es
+  //   "Cargar factura" (congelados y productos por unidad) más cualquier
+  //   entrada individual registrada con motivo "compra" (ej. desde el
+  //   Asistente). El costo se guarda por unidad (costoUnitario), así que
+  //   el total en $ de cada línea es cantidad × costoUnitario. Una entrada
+  //   sin costo cargado (ej. ajuste manual, no es una compra real) no
+  //   suma al total porque no tiene motivo "compra".
+  // - "camara": lotes de "Ingreso a cámara" (ver LoteCamara) — carne
+  //   fresca por peso. El costo se guarda por kilo (costoNetoKg) y el
+  //   total ya viene calculado (totalNeto).
+  const comprasMovimientos = movimientos.filter((m) => m.tipo === "entrada" && m.motivo === "compra");
+  const comprasDeFactura = comprasMovimientos.map((m) => ({
+    id: m.id,
+    fuente: "factura" as const,
+    fecha: m.fecha.toISOString(),
+    productoId: m.productoId,
+    plu: m.producto.plu,
+    descripcion: m.producto.descripcion,
+    proveedor: m.proveedor?.nombre ?? null,
+    numeroFactura: m.numeroFactura,
+    cantidad: m.cantidad,
+    costoUnitario: m.costoUnitario,
+    subtotal: (m.costoUnitario ?? 0) * m.cantidad,
+  }));
+
+  const lotesCamara = await prisma.loteCamara.findMany({
+    where: { fechaIngreso: { gte: desde, lte: hasta } },
+    include: { producto: true, proveedor: true },
+    orderBy: { fechaIngreso: "desc" },
+  });
+  const comprasDeCamara = lotesCamara.map((l) => ({
+    id: l.id,
+    fuente: "camara" as const,
+    fecha: l.fechaIngreso.toISOString(),
+    productoId: l.productoId,
+    plu: l.producto.plu,
+    descripcion: l.producto.descripcion,
+    proveedor: l.proveedor?.nombre ?? null,
+    numeroFactura: l.numeroFactura,
+    cantidad: l.pesoTotalKg,
+    costoUnitario: l.costoNetoKg,
+    subtotal: l.totalNeto,
+  }));
+
+  const comprasDetalle = [...comprasDeFactura, ...comprasDeCamara].sort((a, b) => b.fecha.localeCompare(a.fecha));
+  const comprasTotal = comprasDetalle.reduce((s, c) => s + c.subtotal, 0);
+
+  return {
     desde: desde.toISOString(),
     hasta: hasta.toISOString(),
     entradasTotal,
     salidasPorMotivo,
     topMerma,
-  });
+    comprasTotal,
+    comprasDetalle,
+  };
+}
+
+reportesRouter.get("/inventario", async (req, res) => {
+  const query = req.query as Record<string, unknown>;
+  res.json(await calcularReporteInventario(query.desde, query.hasta));
 });
 
 reportesRouter.get("/precios", async (req, res) => {
@@ -297,4 +410,71 @@ export async function calcularReporteDespachos(desdeTexto?: unknown, hastaTexto?
 reportesRouter.get("/despachos", async (req, res) => {
   const query = req.query as Record<string, unknown>;
   res.json(await calcularReporteDespachos(query.desde, query.hasta));
+});
+
+// Utilidad APROXIMADA (a pedido del usuario) — no es contabilidad real:
+// - utilidadSimple = ventas - gastos generales. Fácil de confiar, pero
+//   ignora el costo de la mercadería vendida, así que no es la ganancia
+//   real del negocio.
+// - utilidadReal = ventas - costo de mercadería vendida - gastos. Más
+//   cercana a la ganancia real, pero depende de que el costo de cada
+//   producto esté bien cargado — ver productosConCostoEfectivo: cuando no
+//   hay ninguna compra registrada, usa el costo de referencia manual, y si
+//   tampoco hay eso, el producto queda afuera del cálculo (ventasSinCosto
+//   suma esos ingresos aparte, para que no se pierdan en silencio).
+// El usuario pidió mostrar ambas para comparar, en vez de elegir una sola.
+export async function calcularReporteUtilidad(desdeTexto?: unknown, hastaTexto?: unknown) {
+  const { desde, hasta } = rangoFechasDesdeTexto(desdeTexto, hastaTexto);
+
+  const ventasEnRango = await prisma.venta.findMany({ where: { estado: "pagada", fecha: { gte: desde, lte: hasta } } });
+  const totalVentas = ventasEnRango.reduce((s, v) => s + v.total, 0);
+
+  const gastosEnRango = await prisma.gasto.findMany({ where: { fecha: { gte: desde, lte: hasta } }, orderBy: { fecha: "desc" } });
+  const totalGastos = gastosEnRango.reduce((s, g) => s + g.monto, 0);
+  // Detalle de gastos (ítem 5 del pedido del usuario) — para poder ver cada
+  // gasto del período por separado, no solo el total descontado de la
+  // utilidad.
+  const gastosDetalle = gastosEnRango.map((g) => ({
+    id: g.id,
+    categoria: g.categoria,
+    concepto: g.concepto,
+    descripcion: g.descripcion,
+    monto: g.monto,
+    fecha: g.fecha.toISOString(),
+  }));
+
+  const items = await prisma.itemVenta.findMany({
+    where: { anulado: false, venta: { estado: "pagada", fecha: { gte: desde, lte: hasta } } },
+    select: { productoId: true, cantidad: true, subtotal: true },
+  });
+
+  const { conCosto } = await productosConCostoEfectivo();
+  const costoPorProducto = new Map(conCosto.map((p) => [p.id, p.costoEfectivo]));
+
+  let costoMercaderia = 0;
+  let ventasSinCostoConocido = 0;
+  for (const item of items) {
+    const costo = costoPorProducto.get(item.productoId);
+    if (costo == null) {
+      ventasSinCostoConocido += item.subtotal;
+      continue;
+    }
+    costoMercaderia += costo * item.cantidad;
+  }
+
+  return {
+    desde: desde.toISOString(),
+    hasta: hasta.toISOString(),
+    totalVentas,
+    totalGastos,
+    gastosDetalle,
+    costoMercaderia,
+    ventasSinCostoConocido,
+    utilidadSimple: totalVentas - totalGastos,
+    utilidadReal: totalVentas - costoMercaderia - totalGastos,
+  };
+}
+
+reportesRouter.get("/utilidad", async (req, res) => {
+  res.json(await calcularReporteUtilidad(req.query.desde, req.query.hasta));
 });

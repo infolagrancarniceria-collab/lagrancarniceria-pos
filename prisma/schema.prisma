@@ -20,17 +20,46 @@ model Usuario {
   activo   Boolean  @default(true)
   creadoEn DateTime @default(now())
 
+  // --- Módulo Charcutería ---
+  // Rol fijo para autorizar acciones del módulo de charcutería (admin ve
+  // costos/márgenes y edita vida útil/vencimiento; producción crea lotes y
+  // envasa; caja vende) — no afecta nada fuera de este módulo: el resto del
+  // sistema sigue sin roles, usando "cualquier usuario activo" + la clave de
+  // supervisor compartida (ClaveSupervisor) como hasta ahora.
+  rol String @default("caja") // "admin" | "produccion" | "caja"
+
+  // PIN/clave propia del usuario, solo para las acciones de charcutería que
+  // piden confirmar identidad (ej. editar vencimiento) — null hasta que el
+  // usuario la configure. A diferencia de ClaveSupervisor (una sola clave
+  // compartida para todo el sistema), esta es personal e intransferible.
+  // Mismo hash que ClaveSupervisor (ver server/lib/clave.ts), nunca en
+  // texto plano.
+  hashClavePersonal String?
+
   cambiosPrecio         HistorialPrecio[]
   movimientosInventario MovimientoInventario[]
 
-  sesionesAbiertas           SesionCaja[] @relation("SesionesAbiertasPorUsuario")
-  sesionesCerradas           SesionCaja[] @relation("SesionesCerradasPorUsuario")
-  sesionesFondoAutorizado    SesionCaja[] @relation("SesionesFondoAutorizadoPorUsuario")
-  ventas                     Venta[]
-  ventasAnuladas             Venta[]      @relation("VentasAnuladasPorUsuario")
-  itemsAnulados              ItemVenta[]  @relation("ItemsAnuladosPorUsuario")
-  cobrosDeCreditoRegistrados PagoVenta[]  @relation("CobrosDeCreditoRegistradosPorUsuario")
-  gastos                     Gasto[]
+  itemsCharcuteriaCreados           ItemCharcuteria[]
+  preciosTransferenciaCreados       PrecioTransferencia[]
+  transferenciasInternasResponsable TransferenciaInterna[]
+  movimientosCharcuteria            MovimientoCharcuteria[]
+  recetasCreadas                    Receta[]
+  lotesProduccionResponsable        LoteProduccion[]        @relation("LotesProduccionResponsable")
+  cambiosVencimientoLote            LoteVencimientoCambio[]
+  envasadosResponsable              Envasado[]
+
+  sesionesAbiertas             SesionCaja[]       @relation("SesionesAbiertasPorUsuario")
+  sesionesCerradas             SesionCaja[]       @relation("SesionesCerradasPorUsuario")
+  sesionesFondoAutorizado      SesionCaja[]       @relation("SesionesFondoAutorizadoPorUsuario")
+  ventas                       Venta[]
+  ventasAnuladas               Venta[]            @relation("VentasAnuladasPorUsuario")
+  itemsAnulados                ItemVenta[]        @relation("ItemsAnuladosPorUsuario")
+  cobrosDeCreditoRegistrados   PagoVenta[]        @relation("CobrosDeCreditoRegistradosPorUsuario")
+  gastos                       Gasto[]
+  retirosCajaAutorizados       RetiroCaja[]
+  ajustesCuadraturaAutorizados AjusteCuadratura[]
+  reiniciosInventarioAutorizados ReinicioInventario[]
+  correccionesCostoInventario CorreccionCostoInventario[]
 
   cajasCamaraCreadas          CajaCamara[]
   lotesCamaraCreados          LoteCamara[]
@@ -40,8 +69,10 @@ model Usuario {
   sesionesCamaraFinalizadas   SesionInventarioCamara[]  @relation("SesionesCamaraFinalizadasPorUsuario")
   escaneosCamara              EscaneoInventarioCamara[]
   salidasMayoristaRegistradas SalidaMayorista[]
-  salidasMayoristaAnuladas    SalidaMayorista[] @relation("SalidasMayoristasAnuladasPorUsuario")
-  pedidosWebAtendidos         PedidoWeb[]
+  salidasMayoristaAnuladas    SalidaMayorista[]         @relation("SalidasMayoristasAnuladasPorUsuario")
+  pedidosWebAtendidos         PedidoWeb[]               @relation("PedidosWebAtendidosPorUsuario")
+  pedidosWebAnulados          PedidoWeb[]               @relation("PedidosWebAnuladosPorUsuario")
+  regalosPedidoWebAgregados   PedidoWebRegalo[]
 }
 
 // Gastos generales del negocio (sueldos, luz, agua, arriendo, etc.) —
@@ -50,13 +81,58 @@ model Usuario {
 model Gasto {
   id Int @id @default(autoincrement())
 
-  fecha       DateTime @default(now())
-  categoria   String // ej. "Sueldos", "Luz", "Agua", "Arriendo", "Otros"
+  fecha     DateTime @default(now())
+  categoria String // ej. "Sueldos", "Luz", "Agua", "Arriendo", "Otros" — ver CategoriaGasto
+  // Sub-agrupación dentro de la categoría, a pedido del usuario — ej.
+  // categoria "Transporte" con concepto "Transportista" o "Combustible",
+  // para poder ver cuánto se gastó en cada uno por separado sin que cada
+  // gasto individual (con su propia fecha/descripcion) cuente aparte. A
+  // diferencia de categoria, no tiene una lista manejada propia: se escribe
+  // a mano cada vez, con las opciones ya usadas antes como sugerencia (ver
+  // Gastos.tsx) — es una sub-categoría liviana, no otra entidad a mantener.
+  concepto    String?
   descripcion String?
   monto       Float
 
+  // Con qué plata se pagó — puramente informativo (calcularResumenSesion en
+  // server/routes/caja.ts ya NO resta los gastos del efectivo esperado, a
+  // pedido del usuario: un gasto familiar que el dueño no considera parte
+  // del negocio descuadraba la caja sin que correspondiera). Por default
+  // "efectivo" porque la mayoría de los gastos chicos del día a día se
+  // pagan así; se puede cambiar al cargar el gasto.
+  medioPago String @default("efectivo") // "efectivo" | "transferencia" | "tarjeta"
+
+  // Sesión de caja que estaba abierta al cargar el gasto — puramente
+  // informativo (a qué turno corresponde), ya no afecta ningún cálculo de
+  // caja. Null si se cargó sin ninguna caja abierta, o con una fecha
+  // pasada a mano (ver POST /gastos, fecha opcional). Null en todos los
+  // gastos cargados antes de este campo.
+  sesionCajaId Int?
+  sesionCaja   SesionCaja? @relation(fields: [sesionCajaId], references: [id])
+
+  // Para separar gastos del negocio de gastos familiares/personales que el
+  // dueño no quiere mezclar en los reportes del negocio — a pedido del
+  // usuario. Por default true: la gran mayoría de los gastos cargados son
+  // del negocio, y todos los cargados antes de este campo también lo eran
+  // (no había forma de cargar uno "no negocio" todavía). Se puede
+  // destildar al cargar un gasto puntual, y filtrar por esto en Gastos.tsx.
+  esGastoNegocio Boolean @default(true)
+
   usuarioId Int
   usuario   Usuario @relation(fields: [usuarioId], references: [id])
+}
+
+// Lista manejada a mano de categorías de gasto — a pedido del usuario,
+// para poder "generar categorías" en vez de depender de que alguien
+// tipee siempre el mismo texto (antes era un campo libre con sugerencias
+// de lo ya usado, ver Gasto.categoria). Un gasto sigue guardando el
+// nombre de la categoría como texto (no una relación), así que desactivar
+// una categoría acá no le pasa nada a los gastos ya cargados con ese
+// nombre.
+model CategoriaGasto {
+  id     Int     @id @default(autoincrement())
+  nombre String  @unique
+  activo Boolean @default(true)
 }
 
 // Categorías jerárquicas de 3 niveles, ej: 01 Aves > 0101 Pollos > 010101 Trutros.
@@ -71,6 +147,15 @@ model Categoria {
   hijos   Categoria[] @relation("CategoriaJerarquia")
 
   productos Producto[]
+  reiniciosInventario ReinicioInventario[]
+
+  // Solo tiene sentido en una categoría raíz (nivel 1, ej. Pollo, Cerdo,
+  // Vacuno) — el % que se suma al precio neto de Venta Mayorista al
+  // momento de cobrar (ver ItemVenta.porcentajeCobro). Null = esa
+  // categoría todavía no tiene el % configurado; Venta Mayorista bloquea
+  // el cobro de un ítem de esa categoría hasta que se configure acá, en
+  // vez de adivinar un valor.
+  porcentajeCobroMayorista Float?
 }
 
 // SQLite no soporta enums nativos en Prisma; el valor permitido
@@ -84,6 +169,16 @@ model Producto {
 
   categoriaId Int
   categoria   Categoria @relation(fields: [categoriaId], references: [id])
+
+  // Unidad de negocio dueña de este producto — por defecto "carniceria"
+  // (id 1, ver seed de BusinessUnit), así que todo producto que ya existía
+  // antes de este campo queda asignado ahí sin tocarlo a mano. Un producto
+  // de charcutería solo aparece acá como fila "espejo" de un SKU vendible
+  // (ItemCharcuteria.productoEspejoId) — el resto del catálogo de
+  // charcutería (materia prima, insumos, producto elaborado) vive aparte,
+  // en ItemCharcuteria, nunca en esta tabla.
+  businessUnitId Int          @default(1)
+  businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
 
   // Precio por kg si flagBalanza es PESABLE/IMPORTE, precio por unidad si es NORMAL.
   precio Float
@@ -125,6 +220,13 @@ model Producto {
   // la categoría.
   aplicaIvaCarne Boolean @default(false)
 
+  // Se creó al vuelo desde Caja al escanear un código que no existía en el
+  // catálogo (ver POST /api/caja/ventas/:id/items/crear-rapido), con solo
+  // los datos mínimos para poder cobrar en el momento — queda marcado true
+  // hasta que alguien lo complete en Productos (pestaña "Revisión rápida"),
+  // donde se limpia la marca al guardar cualquier edición.
+  creadoRapido Boolean @default(false)
+
   activo        Boolean  @default(true)
   creadoEn      DateTime @default(now())
   actualizadoEn DateTime @updatedAt
@@ -149,9 +251,14 @@ model Producto {
   // (un producto puede estar "disponible" y a la vez "con pocas unidades").
   lowStock Boolean @default(false)
 
-  // Promoción por volumen (ej. "$3.980/kg al llevar 3 kilos o más") — los
-  // tres campos van juntos: si promoPrecioUnitario tiene valor, el
-  // producto muestra el badge "Oferta" y la etiqueta en la tarjeta.
+  // Promoción por volumen (ej. "$3.980/kg al llevar 3 kilos o más", o para
+  // un producto Normal "3 unidades a $990 c/u") — los tres campos van
+  // juntos: si promoPrecioUnitario tiene valor, el producto muestra el
+  // badge "Oferta" y la etiqueta en la tarjeta. promoGramosMinimos es la
+  // cantidad mínima para que aplique: gramos si flagBalanza es
+  // PESABLE/IMPORTE, unidades si es NORMAL (mismo campo, se interpreta
+  // según flagBalanza — ver ProductoForm.tsx y CotizadorModal.tsx en la
+  // web).
   promoPrecioUnitario Float?
   promoGramosMinimos  Int?
   promoEtiqueta       String?
@@ -169,30 +276,42 @@ model Producto {
   // viven en CorteOpcion.
   familiaCorte String?
 
-  // --- Packs (combos de varios productos a un precio fijo) ---
-  // Un pack ES un Producto más (con su propio PLU, precio, flagBalanza
-  // "NORMAL" — se vende por unidad), para reutilizar toda la
-  // infraestructura ya existente (buscador de Caja, Punto de venta,
-  // sincronización con la web) sin tocarla. "esPack" es solo para
-  // distinguirlo rápido en listados/filtros, sin tener que consultar si
-  // tiene componentes. El pack NUNCA lleva su propio stockActual (queda
-  // en 0, sin usar) — lo que realmente importa es el stock de cada
-  // componente, que se descuenta al vender el pack (ver
-  // server/lib/packs.ts, usado desde el confirmar/anular de Caja).
-  esPack Boolean @default(false)
+  // Peso promedio de un trozo/presa, en gramos — solo para productos por
+  // peso (típicamente pollo/aves: trutro, ala, etc.), donde la gente suele
+  // pensar la compra en "cuántos trozos" en vez de en kilos. Si tiene valor,
+  // el cotizador de la web ofrece elegir por cantidad de trozos además de
+  // por peso/monto, estimando el peso como trozos × este valor — sigue
+  // siendo un peso aproximado, se ajusta al pesar de verdad. Null = el
+  // producto no ofrece esa opción.
+  pesoPromedioTrozoGramos Int?
 
-  // Esta fila es un pack: lista de sus componentes (qué productos lleva y
-  // cuánto de cada uno).
-  componentesPack PackComponente[] @relation("PackComponentes")
-  // Esta fila es un producto normal que aparece como componente de uno o
-  // más packs (ej. para saber "¿este producto se usa en algún pack?" antes
-  // de eliminarlo).
-  usadoEnPacks PackComponente[] @relation("ComponenteDePacks")
+  // Opciones de preparación por unidad, separadas por coma (ej.
+  // "Entero,Trozado,Para la parrilla") — solo para productos por unidad
+  // (flagBalanza NORMAL). Si tiene valor, el cotizador de la web pide una
+  // elección independiente por cada unidad pedida (ej. 3 pollos enteros: 2
+  // "Entero" y 1 "Para la parrilla") en vez de una sola elección para todo
+  // el pedido. Distinto de familiaCorte/CorteOpcion (que es una tabla
+  // compartida entre productos de la misma familia): esto es específico
+  // de este producto, así que basta un texto libre. Null = el cotizador
+  // no pide ninguna elección por unidad.
+  opcionesUnidad String?
 
   // Se actualiza solo con cada movimiento de inventario (entrada/salida);
   // no se edita a mano desde la ficha del producto.
   stockActual     Float  @default(0)
   umbralStockBajo Float?
+
+  // Combo: producto "vitrina" que junta varios productos reales en una
+  // sola cotización de la web (ej. "Combo Parrillero") — solo se vende por
+  // la web (ver enviarACaja en pedidosWeb.ts), nunca en Punto de Venta. No
+  // tiene stock propio: al venderse, se descuenta el de sus componentes
+  // (ver ComboComponente), nunca el de este producto. flagBalanza siempre
+  // "NORMAL" (se cotiza como 1 combo = 1 unidad). descripcionCorta se
+  // regenera sola a partir de los componentes (ver
+  // regenerarDescripcionCombo en productos.ts) — no se edita a mano,
+  // porque así la web muestra siempre lo que el combo trae en verdad, sin
+  // depender de que alguien la actualice cada vez que cambia la receta.
+  esCombo Boolean @default(false)
 
   historialPrecio       HistorialPrecio[]
   movimientosInventario MovimientoInventario[]
@@ -201,26 +320,36 @@ model Producto {
   cajasCamara       CajaCamara[]
   lotesCamara       LoteCamara[]
   salidasMayoristas SalidaMayorista[]
+  regalosPedidoWeb  PedidoWebRegalo[]
+
+  componentesDelCombo ComboComponente[] @relation("ComponentesDelCombo")
+  usadoEnCombos       ComboComponente[] @relation("ProductoUsadoEnCombos")
+
+  // --- Módulo Charcutería ---
+  // Si este producto ES el espejo vendible de un SKU de charcutería, apunta
+  // de vuelta al ItemCharcuteria que lo generó (null para el resto del
+  // catálogo, que es carnicería normal).
+  espejoDeItemCharcuteria  ItemCharcuteria?
+  // Materia prima de carnicería transferida hacia charcutería (este
+  // producto como origen de la transferencia).
+  transferenciasComoOrigen TransferenciaInterna[]
 }
 
-// Una línea de la "receta" de un pack: cuánto de un producto lleva. La
-// cantidad es en la misma unidad que use ese producto (kg si es
-// Pesable/Importe, unidades si es Normal/Unidad) — no una unidad propia
-// del pack. Único por (pack, componente): no tiene sentido listar el mismo
-// producto dos veces en la misma receta, hay que sumar la cantidad en una
-// sola línea.
-model PackComponente {
+// Una línea de la "receta" de un combo — qué producto real (y cuánto) lleva
+// adentro. Un mismo producto puede ser componente de varios combos, y un
+// combo puede tener varios componentes.
+model ComboComponente {
   id Int @id @default(autoincrement())
 
-  packId Int
-  pack   Producto @relation("PackComponentes", fields: [packId], references: [id])
+  comboProductoId Int
+  comboProducto   Producto @relation("ComponentesDelCombo", fields: [comboProductoId], references: [id])
 
-  componenteId Int
-  componente   Producto @relation("ComponenteDePacks", fields: [componenteId], references: [id])
+  componenteProductoId Int
+  componenteProducto   Producto @relation("ProductoUsadoEnCombos", fields: [componenteProductoId], references: [id])
 
+  // Mismo criterio que ItemVenta.cantidad: kg si el componente es pesable,
+  // unidades si es Normal.
   cantidad Float
-
-  @@unique([packId, componenteId])
 }
 
 model HistorialPrecio {
@@ -268,8 +397,18 @@ model MovimientoInventario {
   usuarioId Int
   usuario   Usuario @relation(fields: [usuarioId], references: [id])
 
-  tipo   String // "entrada" | "salida"
-  motivo String // entrada: "compra" | "ajuste" — salida: "venta" | "descarte" | "ajuste"
+  tipo String // "entrada" | "salida"
+  // entrada: "compra" | "ajuste" | "regalo_revertido" | "entrada_camara" |
+  //   "venta_anulada" | "venta_mayorista_anulada" | "correccion_entrada"
+  // salida: "venta" | "descarte" | "ajuste" | "regalo_pedido_web" |
+  //   "entrada_anulada" | "merma" | "donacion" | "produccion" | "otro" |
+  //   "venta_mayorista" | "correccion_entrada"
+  // Los de cámara (entrada_camara, entrada_anulada, merma, donacion,
+  // producción, otro, venta_mayorista(_anulada), correccion_entrada) ver
+  // server/routes/camara.ts — Producto.stockActual sube al entrar una
+  // factura a cámara, no al moverla después a "sala de venta" (eso ya no
+  // cambia el stock, para no contarlo dos veces).
+  motivo String
 
   cantidad Float
 
@@ -279,7 +418,42 @@ model MovimientoInventario {
   proveedor     Proveedor? @relation(fields: [proveedorId], references: [id])
   numeroFactura String?
 
+  // Por defecto "carniceria" (id 1) — todo movimiento previo a este campo
+  // queda asignado ahí. Ver comentario de Producto.businessUnitId.
+  businessUnitId Int          @default(1)
+  businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
+
   fecha DateTime @default(now())
+
+  // Historial de correcciones de costoUnitario (ver CorreccionCostoInventario
+  // y PUT /inventario/movimientos/:id/costo) — solo aplica a movimientos
+  // "compra".
+  correcciones CorreccionCostoInventario[]
+}
+
+// Corrección del costo unitario de una compra ya registrada (modo "Por
+// unidad/congelados" de Ingreso de mercadería) — a pedido del usuario, para
+// llevar un registro más riguroso de cambios de costo sin tener que anular
+// y recrear el movimiento completo (lo que también movería el stock otra
+// vez). Solo cambia costoUnitario en el MovimientoInventario original —
+// cantidad/fecha/proveedor/N° de factura quedan igual, porque son lo que de
+// verdad entró ese día. Mismo criterio de autorización que corregir un lote
+// de cámara (ver CorreccionLoteCamara / PUT /camara/lotes/:id): motivo +
+// clave de supervisor obligatorios.
+model CorreccionCostoInventario {
+  id Int @id @default(autoincrement())
+
+  movimientoId Int
+  movimiento   MovimientoInventario @relation(fields: [movimientoId], references: [id])
+
+  costoAnterior Float
+  costoNuevo    Float
+
+  motivo    String
+  usuarioId Int
+  usuario   Usuario @relation(fields: [usuarioId], references: [id])
+
+  creadoEn DateTime @default(now())
 }
 
 // Clave única compartida entre supervisores (no hay cuentas/contraseñas por
@@ -351,6 +525,21 @@ model ConfiguracionSyncWeb {
   actualizadoEn DateTime @updatedAt
 }
 
+// Resumen diario por WhatsApp — a pedido del usuario, un mensaje con el
+// total vendido/cantidad de ventas/top productos del día, listo para
+// mandar (se abre WhatsApp con el texto ya escrito) apenas pasan las
+// 15:30, sin que nadie tenga que acordarse de generarlo a mano. No hay
+// envío 100% automático (eso requeriría contratar una API de WhatsApp
+// Business, con costo por mensaje) — alguien igual tiene que apretar
+// "Enviar" una vez que se abre. "ultimoResumenPreparadoFecha" (YYYY-MM-DD,
+// hora local) evita que se vuelva a abrir más de una vez el mismo día.
+model ConfiguracionWhatsapp {
+  id                          Int      @id @default(autoincrement())
+  numeroDueno                 String?
+  ultimoResumenPreparadoFecha String?
+  actualizadoEn               DateTime @updatedAt
+}
+
 // Solo puede haber una sesión de caja "abierta" a la vez (una sola persona
 // usa el sistema a la vez, según la arquitectura del proyecto).
 model SesionCaja {
@@ -378,8 +567,157 @@ model SesionCaja {
   efectivoContado Float?
   fechaCierre     DateTime?
 
-  ventas          Venta[]
-  cobrosDeCredito PagoVenta[] @relation("CobrosDeCredito")
+  // Total que marca el terminal de tarjetas al cerrar, escrito a mano por
+  // quien cierra (el sistema no tiene forma de leerlo automático) — a
+  // pedido del usuario, para poder comparar contra lo que el sistema
+  // registró y detectar si quedó algo mal cobrado o sin registrar. Null si
+  // no se cargó (ej. sesiones viejas, antes de este campo).
+  totalTerminalTarjetas Float?
+
+  // Notas libres del cierre (ej. "faltó anotar una venta", "el terminal se
+  // trabó dos veces") — a pedido del usuario, igual que el campo
+  // "Observaciones" de la planilla de arqueo en papel.
+  observacionesCierre String?
+
+  ventas            Venta[]
+  cobrosDeCredito   PagoVenta[]        @relation("CobrosDeCredito")
+  retiros           RetiroCaja[]
+  ajustesCuadratura AjusteCuadratura[]
+  arqueo            ArqueoCaja?
+  gastos            Gasto[]
+}
+
+// Corrección auditada a lo que la cuadratura calculó para un día — a
+// pedido del usuario, para cuando se detecta que el efectivo o la tarjeta
+// de un día quedaron mal (ej. un pago se registró con el medio
+// equivocado) y hace falta corregirlo sin pisar las ventas reales ni el
+// historial de pagos. No modifica ningún pago ni venta: es un monto con
+// motivo aparte, igual que RetiroCaja, que se suma/resta al calcular el
+// resumen de esa sesión (ver calcularResumenSesion). Puede registrarse
+// sobre una sesión ya cerrada — corregir "lo de ayer" es justo el caso de
+// uso, no solo la caja del día en curso.
+model AjusteCuadratura {
+  id Int @id @default(autoincrement())
+
+  sesionCajaId Int
+  sesionCaja   SesionCaja @relation(fields: [sesionCajaId], references: [id])
+
+  // "efectivo" | "tarjeta" — sobre cuál de los dos totales corrige.
+  medio String
+
+  // "suma" | "resta" — mismo patrón que RetiroCaja.tipo (retiro/ingreso):
+  // el monto siempre se guarda positivo, el signo lo da este campo.
+  direccion String
+  monto     Float
+  motivo    String
+
+  usuarioAutorizoId Int
+  usuarioAutorizo   Usuario @relation(fields: [usuarioAutorizoId], references: [id])
+
+  fecha DateTime @default(now())
+}
+
+// Desglose de billetes/monedas contados al cerrar la caja (ítem a pedido
+// del usuario) — un registro por sesión, uno a uno. No reemplaza
+// SesionCaja.efectivoContado (que sigue siendo el número final que se
+// compara contra lo esperado): este modelo guarda CÓMO se llegó a ese
+// número, para poder revisarlo después en la cuadratura. Guarda el
+// conteo FÍSICO completo tal como se encontró la caja al cerrar —
+// independiente de si después se hizo un retiro con parte de esa plata
+// (ver POST /sesiones/:id/retiros): ese retiro es lo que explica la
+// diferencia entre la suma de este desglose y el efectivoContado final.
+model ArqueoCaja {
+  id Int @id @default(autoincrement())
+
+  sesionCajaId Int        @unique
+  sesionCaja   SesionCaja @relation(fields: [sesionCajaId], references: [id])
+
+  billetes1000  Int @default(0)
+  billetes2000  Int @default(0)
+  billetes5000  Int @default(0)
+  billetes10000 Int @default(0)
+  billetes20000 Int @default(0)
+
+  // $1 y $5 agregados a pedido del usuario, para calzar con la planilla de
+  // arqueo en papel (que los incluye) — siguen siendo moneda de curso legal
+  // en Chile aunque ya casi no circulen.
+  monedas1   Int @default(0)
+  monedas5   Int @default(0)
+  monedas10  Int @default(0)
+  monedas50  Int @default(0)
+  monedas100 Int @default(0)
+  monedas500 Int @default(0)
+
+  fecha DateTime @default(now())
+}
+
+// Reinicio auditado de stock (ítem a pedido del usuario, para empezar una
+// cuadratura física de inventario desde 0) — lleva cada producto afectado a
+// stockActual=0 y deja un MovimientoInventario motivo "ajuste" por
+// producto (igual que un ajuste manual normal), así el historial de cada
+// producto no pierde rastro de por qué cambió. Esta fila es el registro del
+// EVENTO en sí (quién lo autorizó, con qué motivo, a cuántos productos
+// alcanzó) — "global" afecta todo el catálogo activo, "categoria" solo esa
+// categoría raíz y sus subcategorías (ver obtenerIdsCategoriaYDescendientes).
+model ReinicioInventario {
+  id Int @id @default(autoincrement())
+
+  alcance String // "global" | "categoria"
+
+  categoriaId Int?
+  categoria   Categoria? @relation(fields: [categoriaId], references: [id])
+
+  motivo String
+
+  usuarioAutorizoId Int
+  usuarioAutorizo   Usuario @relation(fields: [usuarioAutorizoId], references: [id])
+
+  cantidadProductosAfectados Int
+
+  fecha DateTime @default(now())
+}
+
+// Plata que sale o entra físicamente en la caja durante el turno sin ser
+// parte de una venta — "retiro" es el caso típico de pagarle en efectivo a
+// un proveedor que llega con mercadería a mitad del día; "ingreso" es lo
+// contrario (ej. el dueño refuerza el cambio a mitad del día). Ambos se
+// suman/restan del efectivo esperado al sacar el reporte X/Z (ver
+// calcularResumenSesion) para que no aparezcan como diferencia de caja al
+// cerrar. Mismo patrón de autorización que anular una venta: clave de
+// supervisor + quién autoriza, para los dos tipos por igual.
+//
+// El modelo se sigue llamando RetiroCaja (no se renombró a algo genérico
+// tipo MovimientoCaja) para no arrastrar un rename de tabla + todas sus
+// referencias en el resto del código — "tipo" es lo que distingue un
+// ingreso de un retiro real.
+model RetiroCaja {
+  id Int @id @default(autoincrement())
+
+  sesionCajaId Int
+  sesionCaja   SesionCaja @relation(fields: [sesionCajaId], references: [id])
+
+  // "retiro" | "ingreso" — default "retiro" para que las filas ya
+  // existentes (todas retiros, de antes de que existiera "ingreso") sigan
+  // siendo válidas sin tocarlas.
+  tipo   String @default("retiro")
+  monto  Float
+  motivo String
+
+  // true solo en el retiro que se hace justo antes de cerrar la caja para
+  // ir al banco (ver "Hacer un retiro antes de cerrar" en CerrarCaja.tsx) —
+  // a pedido del usuario, esa plata sigue siendo de la empresa (solo
+  // cambia de lugar), así que NO debe restarse del "Resumen de
+  // movimientos del día" ni de la comparación real/esperado al cerrar. Un
+  // retiro normal durante el día (ej. pagarle a un proveedor) SÍ se resta
+  // — ver calcularResumenSesion (totalRetirosReales). Se marca solo, según
+  // desde dónde se registra, para no pedirle al cajero que elija una
+  // categoría cada vez.
+  esDepositoBanco Boolean @default(false)
+
+  usuarioAutorizoId Int
+  usuarioAutorizo   Usuario @relation(fields: [usuarioAutorizoId], references: [id])
+
+  fecha DateTime @default(now())
 }
 
 // Opciones de corte que se muestran en la web para una familia de producto
@@ -405,6 +743,12 @@ model Comuna {
   costoEnvio Float
   activo     Boolean @default(true)
 
+  // Orden manual por cercanía real desde el local (Cerro Navia) para armar
+  // la ruta de despacho de forma eficiente — null = todavía no se ordenó
+  // esa comuna, queda al final. Se calibra a mano una sola vez (Comunas de
+  // despacho), no depende de ninguna API de mapas.
+  ordenDespacho Int?
+
   ventas Venta[]
 }
 
@@ -420,6 +764,29 @@ model Venta {
   fecha  DateTime @default(now())
   estado String   @default("abierta") // "abierta" | "pagada" | "anulada"
   total  Float    @default(0)
+
+  // Por defecto "carniceria" (id 1) — toda venta previa a este campo queda
+  // asignada ahí. Una venta con ítems de charcutería queda con la unidad de
+  // negocio de esos ítems (ver server, se define al vender); hoy con un solo
+  // carrito por venta no debería mezclar ambas unidades en la práctica.
+  businessUnitId Int          @default(1)
+  businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
+
+  // Canal por el que se originó la venta — no cambia ningún cálculo, pero
+  // SÍ se usa para separar los totales de Reportes (ver
+  // calcularReporteVentas): "local" = mesón, valor por defecto para toda
+  // venta hecha directo en caja (incluidas todas las previas a este
+  // campo); "online" = pedido web pistoleado en Caja Online; "mayorista" =
+  // Venta Mayorista.
+  canal String @default("local") // "local" | "online" | "mayorista" | "whatsapp" | "corporativo"
+
+  // "Caja auxiliar": normalmente solo hay UNA venta "abierta" a la vez por
+  // sesión (ver POST /ventas) — este flag marca las que el cajero abrió
+  // aparte, a propósito, para seguir cobrando a otros clientes mientras una
+  // venta queda esperando algo (ej. una transferencia que se está
+  // confirmando) sin bloquear la caja. Puramente informativo: no cambia
+  // ningún cálculo, solo cómo se etiqueta la pestaña en Punto de Venta.
+  esAuxiliar Boolean @default(false)
 
   // Comentario libre y opcional sobre la venta (ej. "cliente pidió sin
   // hueso", "entregar mañana") — se muestra también en el vale impreso.
@@ -447,6 +814,13 @@ model Venta {
   motivoAnulacion    String?
   fechaAnulacion     DateTime?
 
+  // Si esta venta se generó desde "Pedidos web" (botón "Enviar a Caja") en
+  // vez de armarse a mano en Punto de Venta — permite distinguir "ventas
+  // online" del resto en Reportes (mismo total, calculado aparte) y evita
+  // mandar el mismo pedido dos veces a Caja.
+  origenPedidoWebId Int?       @unique
+  origenPedidoWeb   PedidoWeb? @relation(fields: [origenPedidoWebId], references: [id])
+
   items ItemVenta[]
   pagos PagoVenta[]
 }
@@ -461,8 +835,40 @@ model ItemVenta {
   producto   Producto @relation(fields: [productoId], references: [id])
 
   cantidad       Float
-  precioUnitario Float // copia del precio al momento de vender, no cambia si después se actualiza el precio del producto
+  precioUnitario Float // copia del precio al momento de vender — mientras la venta sigue "abierta" SÍ se
+  // actualiza en cascada si el precio del producto cambia después (ver actualizarItemsAbiertosPorProducto
+  // en server/routes/precios.ts, que excluye los ítems con precioNetoUnitario propio — ver abajo); una vez
+  // la venta queda "pagada"/"anulada" ya no se toca, para que quede el registro real de lo que se cobró
   subtotal       Float // ya con el descuento de este ítem aplicado, si tiene uno
+
+  // Solo se llena en un ítem de Venta Mayorista (ver POST
+  // /ventas/:id/items/mayorista): precioUnitario queda con el precio YA
+  // con el % de cobro aplicado (igual que en cualquier otro ítem, para que
+  // el resto del sistema —Caja, Reportes, Cuadratura— lo sume igual que
+  // cualquier venta), y estos dos campos guardan el desglose original
+  // (precio neto negociado y el % de la categoría al momento de vender,
+  // por si esa categoría cambia su % después) para poder mostrarlo en la
+  // "entrega" (antes de cobrar) y en el historial. precioNetoUnitario !=
+  // null es también la marca que usa actualizarItemsAbiertosPorProducto
+  // para NO pisar este precio negociado si el precio de catálogo del
+  // producto cambia mientras la venta sigue abierta.
+  precioNetoUnitario Float?
+  porcentajeCobro    Float?
+
+  // Solo se llena si esta línea de Venta Mayorista salió de una caja
+  // puntual de Cámara (en vez de descontar el stock general de sala de
+  // venta) — mismo criterio que SalidaMayorista.cajaCamaraId, pero acá
+  // vive en el ítem porque una misma venta mayorista puede mezclar líneas
+  // de sala de venta y líneas de cámara. Ver confirmarVenta.
+  cajaCamaraId Int?
+  cajaCamara   CajaCamara? @relation(fields: [cajaCamaraId], references: [id])
+
+  // Solo se llena cuando "producto" es la fila espejo de un SKU de
+  // charcutería (ver ItemCharcuteria.productoEspejoId) — de qué lote salió
+  // físicamente lo vendido, para trazabilidad y (en una fase futura) FEFO.
+  // Null para cualquier venta de carnicería normal.
+  loteId Int?
+  lote   LoteProduccion? @relation(fields: [loteId], references: [id])
 
   // Descuento por producto (opcional) — alternativo al descuento de toda la
   // venta (Venta.descuentoTipo): solo puede haber uno de los dos activos a
@@ -484,20 +890,76 @@ model PagoVenta {
   ventaId Int
   venta   Venta @relation(fields: [ventaId], references: [id])
 
-  medio String // "efectivo" | "tarjeta" | "credito"
+  // "credito" y "transferencia" funcionan igual (quedan pendientes hasta
+  // marcarse como cobrados, ver más abajo) — se dejaron como dos valores
+  // separados, en vez de uno solo, porque el dueño quiere llevarlos como
+  // registros aparte (no es lo mismo fiar que esperar que confirme una
+  // transferencia), aunque contablemente sean el mismo mecanismo.
+  // "pedido_web" y "mayorista" funcionan igual (pendiente hasta cobrarse),
+  // una por cada pantalla de pendientes propia (Pedidos online pendientes
+  // / Mayoristas pendientes), para no mezclarlas con crédito a un cliente.
+  medio String // "efectivo" | "tarjeta" | "credito" | "transferencia" | "pedido_web" | "mayorista"
   monto Float
 
-  // Solo aplica cuando medio = "credito": a quién se le fía, y el registro
-  // de cuándo/cómo se cobró después — puede pasar en una sesión de caja
-  // distinta a la de la venta original (el cliente vuelve otro día).
+  // Solo aplica cuando medio = "efectivo": lo que el cliente entregó en la
+  // mano (antes del redondeo/tope a lo que se debía) — para poder mostrar
+  // en el vale impreso con cuánto pagó y el vuelto correspondiente. null en
+  // tarjeta/crédito/transferencia, donde siempre se cobra el monto exacto.
+  montoEntregado Float?
+
+  // Solo aplica cuando medio = "credito" o "transferencia": a quién se le
+  // fía o se le espera la transferencia, y el registro de cuándo/cómo se
+  // cobró después — puede pasar en una sesión de caja distinta a la de la
+  // venta original (el cliente vuelve otro día, o la transferencia se
+  // confirma más tarde).
+  clienteId         Int?
+  cliente           Cliente?    @relation(fields: [clienteId], references: [id])
+  // Copia del nombre del cliente al momento de este pago (mismo criterio
+  // que ItemVenta.precioUnitario) — así el vale impreso y el historial no
+  // dependen de que el registro de Cliente siga existiendo o no haya
+  // cambiado de nombre después. clienteId es la relación real; este campo
+  // es solo para mostrar.
   clienteNombre     String?
   cobrado           Boolean     @default(false)
-  medioCobro        String? // "efectivo" | "tarjeta", cómo pagó al cobrarlo
+  // "efectivo" | "tarjeta" (se cobró de verdad) | "condonado" (se dio de
+  // baja — ver POST /creditos/:pagoId/condonar: un crédito/transferencia
+  // que nunca se va a cobrar, para que no quede estancado para siempre
+  // inflando la deuda pendiente del cliente). motivoCondonacion solo se
+  // llena en ese caso, y esa acción pide clave de supervisor igual que
+  // anular una venta.
+  medioCobro        String?
+  motivoCondonacion String?
   sesionCajaCobroId Int?
   sesionCajaCobro   SesionCaja? @relation("CobrosDeCredito", fields: [sesionCajaCobroId], references: [id])
   usuarioCobroId    Int?
   usuarioCobro      Usuario?    @relation("CobrosDeCreditoRegistradosPorUsuario", fields: [usuarioCobroId], references: [id])
   fechaCobro        DateTime?
+}
+
+// Registro simple de clientes que compran a crédito o por transferencia —
+// antes de esto, cada venta a crédito quedaba con un nombre escrito a mano
+// (PagoVenta.clienteNombre), lo que hacía fácil duplicar al mismo cliente
+// con el nombre escrito distinto cada vez. Acá el "código" que pidió el
+// dueño para identificar al comprador es simplemente el id autoincremental
+// (se muestra como "C" + id en pantalla) — no depende de que el cliente se
+// sepa un RUT o número de memoria. RUT y teléfono quedan opcionales, solo
+// como dato de referencia.
+model Cliente {
+  id       Int      @id @default(autoincrement())
+  nombre   String
+  telefono String?
+  rut      String?
+  notas    String?
+  creadoEn DateTime @default(now())
+
+  // Soft-delete (mismo criterio que Comuna/Producto): "eliminar" un cliente
+  // desde la pantalla Clientes solo lo oculta de la lista — nunca se borra
+  // la fila de verdad, porque su historial de PagoVenta (quién pagó qué)
+  // tiene que seguir existiendo. Bloqueado en el servidor si el cliente
+  // todavía tiene deuda pendiente sin cobrar (ver DELETE /clientes/:id).
+  activo Boolean @default(true)
+
+  pagos PagoVenta[]
 }
 
 // Copia local de los pedidos armados en la página web (cotización de
@@ -515,6 +977,15 @@ model PedidoWeb {
   clienteNombre   String
   clienteTelefono String
 
+  // Correlativo que reinicia cada día (el primer pedido que llega hoy es
+  // el 1, el segundo el 2, etc.) — para poder decir/anotar "pedido 3" en
+  // vez del id interno, que no significa nada para el equipo. Se calcula
+  // una sola vez al traerlo por sync (ver traerPedidosWebPendientes) y
+  // queda fijo — nunca se recalcula después, así no cambia si otro pedido
+  // del mismo día se anula. Null en pedidos sincronizados antes de este
+  // campo existir.
+  numeroDelDia Int?
+
   // "retiro" | "despacho" — clienteDireccion/comunaNombre/costoEnvio solo
   // vienen si es despacho (mismo criterio que el modelo Pedido de la web).
   tipoEntrega      String  @default("despacho")
@@ -526,10 +997,12 @@ model PedidoWeb {
   // Solo informativo — el pago real se coordina aparte, no hay pasarela.
   medioPago    String?
 
-  // JSON con el detalle de productos pedidos (nombre, corte elegido,
-  // envasado, instrucciones, cantidad aproximada en kg/unidad) — solo para
-  // mostrar, no hay relación con Producto porque el pedido puede referirse
-  // a un catálogo que ya cambió para cuando se revisa.
+  // JSON con el detalle de productos pedidos (plu, nombre, corte elegido,
+  // envasado, instrucciones, cantidad aproximada en kg/unidad, precio
+  // unitario al momento de cotizar) — solo para mostrar/calcular el total en
+  // pantalla, no hay relación con Producto porque el pedido puede referirse
+  // a un catálogo que ya cambió para cuando se revisa (y porque el precio
+  // que se muestra es el que el cliente vio al cotizar, no el actual).
   itemsJson String
 
   comentario String?
@@ -537,10 +1010,64 @@ model PedidoWeb {
   estado String @default("pendiente") // "pendiente" | "atendido" | "anulado"
 
   atendidoPorId Int?
-  atendidoPor   Usuario?  @relation(fields: [atendidoPorId], references: [id])
+  atendidoPor   Usuario?  @relation("PedidosWebAtendidosPorUsuario", fields: [atendidoPorId], references: [id])
   atendidoEn    DateTime?
 
+  // Requiere clave de supervisor (igual que anular una venta) — a diferencia
+  // de "atendido", que cualquiera puede marcar. motivoAnulacion queda en
+  // texto libre (el cliente se arrepintió, pedido duplicado, no contesta,
+  // etc.), elegido en el mismo modal que pide la clave.
+  motivoAnulacion String?
+  anuladoPorId    Int?
+  anuladoPor      Usuario?  @relation("PedidosWebAnuladosPorUsuario", fields: [anuladoPorId], references: [id])
+  anuladoEn       DateTime?
+
+  // Se aplica sobre el total calculado a partir de itemsJson (cada item ya
+  // trae plu + precioUnitario, ver comentario de itemsJson arriba) — no hay
+  // un campo "total" acá porque el pedido web sigue siendo una cotización,
+  // no una venta: el total con descuento se recalcula al mostrar/imprimir en
+  // vez de guardarse aparte, para que quien lo revise en Caja sepa qué
+  // aplicar al momento de vender de verdad.
+  descuentoTipo   String? // "porcentaje" | "monto"
+  descuentoValor  Float?
+  descuentoMotivo String?
+
+  // Productos que se incluyeron de regalo (ej. longanizas, hamburguesas) —
+  // no le cobran nada al cliente pero sí se descuentan del stock real, a
+  // diferencia de itemsJson que es solo texto sin relación a Producto.
+  regalos PedidoWebRegalo[]
+
+  // Se llena cuando el equipo manda este pedido a Caja como venta a
+  // crédito (botón "Enviar a Caja") — ver Venta.origenPedidoWebId. Null
+  // mientras el pedido siga sin cobrarse en Caja.
+  ventaGenerada Venta?
+
   sincronizadoEn DateTime @default(now())
+}
+
+// Producto real (no solo texto) agregado de regalo a un pedido web — a
+// diferencia de itemsJson (lo que pidió el cliente, sin costo cero posible
+// ni relación a Producto), esto sí descuenta stock de verdad apenas se
+// agrega, independiente de si el pedido después se manda o no a Caja: es
+// una merma real del negocio, no algo que dependa de cobrarse.
+model PedidoWebRegalo {
+  id Int @id @default(autoincrement())
+
+  pedidoWebId Int
+  pedidoWeb   PedidoWeb @relation(fields: [pedidoWebId], references: [id])
+
+  productoId Int
+  producto   Producto @relation(fields: [productoId], references: [id])
+
+  // Mismo criterio de unidad que ItemVenta.cantidad (kg para pesable,
+  // unidades para el resto) — a diferencia de itemsJson, que guarda
+  // gramos: acá lo entra el equipo directo en el POS, no viene del
+  // carrito de la web.
+  cantidad Float
+
+  agregadoPorId Int
+  agregadoPor   Usuario  @relation(fields: [agregadoPorId], references: [id])
+  agregadoEn    DateTime @default(now())
 }
 
 // --- Módulo de Cámara Frigorífica ---
@@ -619,6 +1146,13 @@ model CorreccionLoteCamara {
   pesoTotalNuevoKg Float
   costoNuevoKg     Float
 
+  // Motivo + clave de supervisor pasaron a ser obligatorios a pedido del
+  // usuario (antes cualquiera corregía un lote sin autorización ni dejar
+  // dicho por qué) — motivo queda nullable en la base de datos para no
+  // tocar las correcciones ya guardadas antes de este cambio, igual
+  // criterio que Gasto.descripcion.
+  motivo String?
+
   usuarioId Int
   usuario   Usuario @relation(fields: [usuarioId], references: [id])
 
@@ -680,10 +1214,11 @@ model CajaCamara {
   creadoEn      DateTime @default(now())
   actualizadoEn DateTime @updatedAt
 
-  movimientos       MovimientoCamara[]
-  esperados         InventarioCamaraEsperado[]
-  escaneos          EscaneoInventarioCamara[]
-  salidasMayoristas SalidaMayorista[]
+  movimientos         MovimientoCamara[]
+  esperados           InventarioCamaraEsperado[]
+  escaneos            EscaneoInventarioCamara[]
+  salidasMayoristas   SalidaMayorista[]
+  itemsVentaMayorista ItemVenta[]
 }
 
 // Cada cambio a una caja es un movimiento inmutable — nunca se reemplaza el
@@ -826,4 +1361,387 @@ model SalidaMayorista {
   usuarioAnulacion   Usuario?  @relation("SalidasMayoristasAnuladasPorUsuario", fields: [usuarioAnulacionId], references: [id])
   motivoAnulacion    String?
   fechaAnulacion     DateTime?
+}
+
+// --- Módulo Charcutería ---
+// Submarca de charcutería y ahumados artesanales, bajo la misma razón
+// social que la carnicería pero con gestión propia (costos, márgenes,
+// stock, trazabilidad separados). Ver informe de Fase 0 / CLAUDE.md para el
+// contexto completo de negocio y las decisiones de diseño.
+
+// Unidad de negocio (centro de costo). Se siembra con exactamente 2 filas
+// de id fijo (1 = carniceria, 2 = charcuteria, ver migración de datos) —
+// todo registro que ya existía antes de este modelo queda en "carniceria"
+// por el default de cada businessUnitId nuevo, sin tocar ninguna fila a
+// mano.
+model BusinessUnit {
+  id     Int     @id @default(autoincrement())
+  codigo String  @unique // "carniceria" | "charcuteria"
+  nombre String
+  activo Boolean @default(true)
+
+  creadoEn DateTime @default(now())
+
+  productos             Producto[]
+  movimientosInventario MovimientoInventario[]
+  ventas                Venta[]
+  itemsCharcuteria      ItemCharcuteria[]
+}
+
+// Catálogo propio de charcutería, PARALELO a Producto (decisión explícita:
+// separación de gestión real, no solo un filtro sobre el mismo catálogo).
+// Cubre desde materia prima interna hasta el SKU final — "tipoItem"
+// distingue cada uno, mismo criterio de string-en-vez-de-enum que el resto
+// del repo usa para SQLite (ej. Producto.flagBalanza).
+//
+// Solo "producto_terminado" (el SKU que de verdad se vende) tiene además
+// una fila espejo en Producto (productoEspejoId): así se vende por el flujo
+// de Caja existente sin tocarlo. Los demás tipos nunca se venden directo y
+// no tienen espejo.
+model ItemCharcuteria {
+  id     Int    @id @default(autoincrement())
+  codigo String @unique
+  nombre String
+
+  tipoItem String // "materia_prima" | "insumo" | "envase_etiqueta" | "producto_elaborado" | "producto_terminado"
+
+  businessUnitId Int          @default(2)
+  businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
+
+  // Gramos si se mide por peso, unidades si no (envases, etiquetas, o un
+  // producto_terminado vendido en formato fijo) — un solo campo, igual
+  // criterio que ItemVenta.cantidad (kg vs. unidades según el producto).
+  unidadMedida String @default("gramos") // "gramos" | "unidad"
+
+  // Saldo agregado — NO aplica a producto_terminado (ese stock se trackea
+  // por lote, ver StockLoteSku, porque necesita vencimiento y FEFO a nivel
+  // de lote individual, no un solo número agregado). Queda en 0 sin usar
+  // para esos casos.
+  stockActual Float @default(0)
+
+  // --- Solo aplica a producto_terminado ---
+  // Gramos netos del formato envasado — null si este SKU se vende a granel
+  // (por peso), igual que Producto con flagBalanza=PESABLE en su espejo.
+  formatoGramos Int?
+
+  productoElaboradoId Int?
+  productoElaborado   ItemCharcuteria?  @relation("ProductoElaboradoDeSku", fields: [productoElaboradoId], references: [id])
+  skusDelElaborado    ItemCharcuteria[] @relation("ProductoElaboradoDeSku")
+
+  productoEspejoId Int?      @unique
+  productoEspejo   Producto? @relation(fields: [productoEspejoId], references: [id])
+
+  linea String? // "tabla" | "fiestas"
+
+  // Agrupación libre para organizar el catálogo (ej. "Longanizas",
+  // "Embutidos", "Ahumados") — texto libre a propósito, igual criterio que
+  // familiaCorte en Producto: cada carnicería/charcutería agrupa distinto,
+  // no conviene forzar un enum fijo. No reemplaza tipoItem (ese sigue
+  // siendo lo que determina el comportamiento del sistema); esto es solo
+  // para que la pantalla de catálogo se pueda agrupar/filtrar.
+  categoria String?
+
+  // Costo de referencia (última compra/transferencia) — igual criterio que
+  // Producto.costoReferencia: informativo, nunca reemplaza el costeo real
+  // de un lote (ver LoteProduccion.costoTotal).
+  costoReferencia Float?
+
+  // --- Rotulado (solo producto_elaborado) ---
+  ingredientes            String?
+  alergenos               String?
+  condicionesConservacion String?
+  vidaUtilDias            Int?
+  sellosAltoEnTexto       String? // texto libre, sin cálculo automático (fuera de alcance)
+
+  activo        Boolean  @default(true)
+  creadoEn      DateTime @default(now())
+  actualizadoEn DateTime @updatedAt
+  creadoPorId   Int
+  creadoPor     Usuario  @relation(fields: [creadoPorId], references: [id])
+
+  recetas                 Receta[]
+  recetaIngredientes      RecetaIngrediente[]
+  preciosTransferencia    PrecioTransferencia[]
+  transferenciasRecibidas TransferenciaInterna[]
+  movimientos             MovimientoCharcuteria[]
+  loteInsumosConsumidos   LoteInsumoConsumido[]
+  envasadosComoSku        Envasado[]              @relation("SkuEnvasado")
+  envasadosComoEnvase     Envasado[]              @relation("EnvaseUsadoEnEnvasado")
+  envasadosComoEtiqueta   Envasado[]              @relation("EtiquetaUsadaEnEnvasado")
+  stockPorLote            StockLoteSku[]          @relation("SkuStock")
+}
+
+// Ledger de movimientos de materia_prima/insumo/envase_etiqueta — mismo
+// patrón que MovimientoInventario (cantidad siempre positiva, el signo lo
+// da "tipo"). No aplica a producto_terminado (ver Envasado/StockLoteSku).
+model MovimientoCharcuteria {
+  id Int @id @default(autoincrement())
+
+  itemId Int
+  item   ItemCharcuteria @relation(fields: [itemId], references: [id])
+
+  tipo   String // "entrada" | "salida"
+  motivo String // entrada: "transferencia" | "compra" | "ajuste" — salida: "consumo_lote" | "merma" | "ajuste"
+
+  cantidad Float // mismas unidades que ItemCharcuteria.unidadMedida
+
+  // Referencia opcional a qué originó el movimiento (ej. "transferencia" +
+  // id de TransferenciaInterna, o "lote" + id de LoteProduccion).
+  referenciaTipo String?
+  referenciaId   Int?
+
+  usuarioId Int
+  usuario   Usuario @relation(fields: [usuarioId], references: [id])
+
+  fecha DateTime @default(now())
+}
+
+// Ficha técnica versionada de un producto_elaborado. Solo una versión
+// "activa" por producto elaborado a la vez (se aplica en el server, dentro
+// de una transacción — SQLite/Prisma no tiene índice único parcial para
+// forzarlo a nivel de base de datos). Las versiones anteriores quedan de
+// solo lectura; cada lote guarda qué versión usó (LoteProduccion.recetaVersion).
+model Receta {
+  id Int @id @default(autoincrement())
+
+  productoElaboradoId Int
+  productoElaborado   ItemCharcuteria @relation(fields: [productoElaboradoId], references: [id])
+
+  version Int
+  activa  Boolean @default(true)
+
+  // % de kg de salida esperados sobre kg de entrada — null significa
+  // "todavía sin confirmar" (ver POST /recetas/importar-json): una receta
+  // así no puede usarse para crear un lote (se bloquea en el servidor) ni
+  // aparece en el selector de "nuevo lote" (que solo trae activas), hasta
+  // que alguien cree una versión nueva con el dato real desde Recetas.
+  rendimientoEsperadoPct  Float?
+  dosisSalesCurantesPorKg Float?
+
+  // JSON/texto libre a propósito: temperatura y tiempo de ahumado/cocción,
+  // curado, reposo — cada receta puede necesitar parámetros distintos, no
+  // conviene forzar columnas fijas para esto.
+  parametrosProceso String?
+  notas             String?
+
+  creadoPorId Int
+  creadoPor   Usuario  @relation(fields: [creadoPorId], references: [id])
+  creadoEn    DateTime @default(now())
+
+  ingredientes RecetaIngrediente[]
+  lotes        LoteProduccion[]
+
+  @@unique([productoElaboradoId, version])
+}
+
+model RecetaIngrediente {
+  id Int @id @default(autoincrement())
+
+  recetaId Int
+  receta   Receta @relation(fields: [recetaId], references: [id])
+
+  itemId Int
+  item   ItemCharcuteria @relation(fields: [itemId], references: [id])
+
+  cantidadPorLoteBase Float
+  unidad              String // "gramos" | "unidad" — mismo criterio que ItemCharcuteria.unidadMedida
+}
+
+// Historial de precio de transferencia por ítem — nunca se edita una fila,
+// se agrega una nueva y la última vigente (mayor "vigenteDesde") manda,
+// mismo patrón que HistorialPrecio. Nunca puede ser 0 (se valida en el
+// server, ver informe de Fase 0 pregunta 7: si no hay precio de venta del
+// que partir, se usa el costo de referencia/compra del ítem, y si tampoco
+// hay ninguno, se exige ingresarlo a mano).
+model PrecioTransferencia {
+  id Int @id @default(autoincrement())
+
+  itemId Int
+  item   ItemCharcuteria @relation(fields: [itemId], references: [id])
+
+  precioPorKgOUnidad Float
+  vigenteDesde       DateTime @default(now())
+
+  creadoPorId Int
+  creadoPor   Usuario @relation(fields: [creadoPorId], references: [id])
+
+  transferencias TransferenciaInterna[]
+}
+
+// Materia prima de carnicería (Producto) que pasa a charcutería
+// (ItemCharcuteria) — descuenta MovimientoInventario en carnicería y suma
+// MovimientoCharcuteria en charcutería (ver server). El precio se copia al
+// momento (precioPorKg) aunque el histórico de PrecioTransferencia cambie
+// después, para que el registro de lo transferido no se altere solo.
+model TransferenciaInterna {
+  id Int @id @default(autoincrement())
+
+  productoOrigenId Int
+  productoOrigen   Producto @relation(fields: [productoOrigenId], references: [id])
+
+  itemDestinoId Int
+  itemDestino   ItemCharcuteria @relation(fields: [itemDestinoId], references: [id])
+
+  cantidad Float // kg
+
+  precioTransferenciaId Int
+  precioTransferencia   PrecioTransferencia @relation(fields: [precioTransferenciaId], references: [id])
+  precioPorKg           Float
+
+  fecha         DateTime @default(now())
+  responsableId Int
+  responsable   Usuario  @relation(fields: [responsableId], references: [id])
+}
+
+// Lote de producción — mismo patrón que LoteCamara/CajaCamara (cabecera +
+// movimientos/registro asociado), adaptado a un proceso de elaboración en
+// vez de solo almacenamiento en frío.
+model LoteProduccion {
+  id     Int    @id @default(autoincrement())
+  codigo String @unique // "CH-AAMMDD-NN", NN reinicia cada día (ver server)
+
+  recetaId      Int
+  receta        Receta @relation(fields: [recetaId], references: [id])
+  recetaVersion Int // copiado de receta.version al crear el lote — no cambia si la receta cambia de versión activa después
+
+  estado String @default("en_proceso") // "en_proceso" | "terminado" | "envasado" | "cerrado" | "anulado"
+
+  fechaElaboracion DateTime @default(now())
+  responsableId    Int
+  responsable      Usuario  @relation("LotesProduccionResponsable", fields: [responsableId], references: [id])
+
+  pesoEntradaKg    Float?
+  pesoSalidaKg     Float?
+  // Calculados en el server a partir de los pesos reales — nunca editables
+  // a mano directo.
+  mermaEsperadaPct Float? // copiado de receta.rendimientoEsperadoPct al crear el lote
+  mermaRealPct     Float?
+
+  horasManoObra     Float?
+  costoHoraManoObra Float?
+
+  // JSON/texto libre, mismo criterio que Receta.parametrosProceso —
+  // parámetros REALES del proceso (vs. los esperados de la receta).
+  parametrosRealesProceso String?
+
+  // = fechaElaboracion + receta.vidaUtilDias al crear el lote. Editable
+  // después solo por admin — el valor actual vive acá; cada cambio queda
+  // en LoteVencimientoCambio (nunca se sobrescribe en silencio).
+  fechaVencimiento DateTime?
+
+  otrosCostosManuales Float? // otros costos del lote no cubiertos por materia prima/insumos/mano de obra/envase
+  // Costo total calculado (materia prima a precio de transferencia +
+  // insumos + mano de obra imputada + envases/etiquetas + otrosCostosManuales)
+  // — se recalcula en el server, nunca editable a mano directo.
+  costoTotal          Float?
+
+  creadoEn      DateTime @default(now())
+  actualizadoEn DateTime @updatedAt
+
+  insumosConsumidos  LoteInsumoConsumido[]
+  envasados          Envasado[]
+  stockPorSku        StockLoteSku[]
+  itemsVenta         ItemVenta[]
+  cambiosVencimiento LoteVencimientoCambio[]
+}
+
+// Cada cambio a la fecha de vencimiento de un lote queda como registro
+// nuevo (nunca se pisa el anterior) — mismo principio que
+// CorreccionLoteCamara para lotes de cámara.
+model LoteVencimientoCambio {
+  id Int @id @default(autoincrement())
+
+  loteId Int
+  lote   LoteProduccion @relation(fields: [loteId], references: [id])
+
+  vencimientoAnterior DateTime?
+  vencimientoNuevo    DateTime
+  motivo              String
+
+  usuarioId Int
+  usuario   Usuario @relation(fields: [usuarioId], references: [id])
+
+  creadoEn DateTime @default(now())
+}
+
+// Insumo/materia prima efectivamente consumido por un lote, con su costo
+// real al momento (nunca cambia después, aunque el costo de referencia del
+// ítem cambie) — es lo que arma el costeo real del lote.
+model LoteInsumoConsumido {
+  id Int @id @default(autoincrement())
+
+  loteId Int
+  lote   LoteProduccion @relation(fields: [loteId], references: [id])
+
+  itemId Int
+  item   ItemCharcuteria @relation(fields: [itemId], references: [id])
+
+  cantidad Float // mismas unidades que ItemCharcuteria.unidadMedida
+
+  origenTipo String // "transferencia" | "compra"
+  origenId   Int? // id de TransferenciaInterna o MovimientoCharcuteria, según origenTipo
+
+  costoUnitarioAlMomento Float
+}
+
+// Fracciona el stock a granel de un lote en N unidades de un SKU —
+// descuenta granel (LoteProduccion.pesoSalidaKg efectivo, vía el registro
+// del propio Envasado) y envases/etiquetas (MovimientoCharcuteria), y suma
+// stock de producto_terminado del lote (StockLoteSku).
+model Envasado {
+  id Int @id @default(autoincrement())
+
+  loteId Int
+  lote   LoteProduccion @relation(fields: [loteId], references: [id])
+
+  skuId Int
+  sku   ItemCharcuteria @relation("SkuEnvasado", fields: [skuId], references: [id])
+
+  cantidadUnidadesGeneradas Int
+  pesoNetoPorUnidadG        Int
+  pesoRealTotalUsadoG       Int
+  // = pesoRealTotalUsadoG - (cantidadUnidadesGeneradas * pesoNetoPorUnidadG) — calculado en el server.
+  diferenciaPesoG           Int
+
+  envaseItemId      Int?
+  envaseItem        ItemCharcuteria? @relation("EnvaseUsadoEnEnvasado", fields: [envaseItemId], references: [id])
+  envasesConsumidos Int?
+
+  etiquetaItemId      Int?
+  etiquetaItem        ItemCharcuteria? @relation("EtiquetaUsadaEnEnvasado", fields: [etiquetaItemId], references: [id])
+  etiquetasConsumidas Int?
+
+  fecha         DateTime @default(now())
+  responsableId Int
+  responsable   Usuario  @relation(fields: [responsableId], references: [id])
+}
+
+// Saldo de producto_terminado POR LOTE — necesario para vencimiento y (en
+// una fase futura) FEFO. A diferencia de ItemCharcuteria.stockActual (que
+// no aplica a producto_terminado), este es el stock real vendible: cada
+// combinación lote+SKU tiene su propio saldo y hereda el vencimiento del
+// lote al crearse (no se vuelve a copiar acá, para no desincronizar si el
+// lote se corrige — se consulta vía lote.fechaVencimiento).
+model StockLoteSku {
+  id Int @id @default(autoincrement())
+
+  loteId Int
+  lote   LoteProduccion @relation(fields: [loteId], references: [id])
+
+  skuId Int
+  sku   ItemCharcuteria @relation("SkuStock", fields: [skuId], references: [id])
+
+  saldoUnidades Int @default(0)
+
+  creadoEn      DateTime @default(now())
+  actualizadoEn DateTime @updatedAt
+
+  @@unique([loteId, skuId])
+}
+
+// Umbral de "por vencer" para las alertas de charcutería (Avisos) — siempre
+// hay como máximo una fila, mismo patrón que ConfiguracionBalanza.
+model ConfiguracionCharcuteria {
+  id                    Int @id @default(autoincrement())
+  umbralVencimientoDias Int @default(7)
 }
