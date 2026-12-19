@@ -3721,3 +3721,110 @@ confirma que quedó guardado en el servidor, no solo en memoria; y
 scrollear hasta el final de una pantalla larga confirma que el panel
 sigue visible en el mismo lugar (no se mueve con el contenido) — datos de
 prueba revertidos después (costo de referencia vuelto a vacío).
+
+## Filtro de categoría al cargar facturas, aviso de pedidos web nuevos, y reporte de ventas completo por categoría
+Cuatro pedidos del usuario de una vez. Antes de programar se preguntó en
+cuál(es) pantalla(s) debía ir el filtro de categoría (Cargar factura,
+Entrada de cámara, o ambas) — el usuario confirmó **ambas**, aclarando
+además que debía funcionar de forma genérica para cualquier categoría del
+catálogo (Vacuno era solo el ejemplo dado, pero también Cerdo, Aves/Pollo,
+Congelados, etc. — no una categoría fija escrita a mano).
+
+### Filtro de categoría al buscar producto, en Cargar factura y Entrada de cámara
+Antes, el buscador de producto de cada línea (por PLU o nombre) buscaba en
+todo el catálogo — con nombres parecidos en categorías distintas (ej. una
+"Costilla" de vacuno y otra de cerdo), esto obligaba a leer cada resultado
+con cuidado para no elegir el producto equivocado. Ahora cada línea tiene
+un selector de categoría (el mismo `SelectorCategoria` en cascada que ya
+usa el resto del sistema) **opcional**: sin elegir ninguna, busca en todo
+el catálogo igual que antes; eligiendo una (ej. "Vacuno"), el buscador de
+esa línea queda acotado a solo los productos de esa categoría y sus
+subcategorías — reutilizando el filtro `categoriaId` que `GET /api/productos`
+ya aceptaba (usado en otras pantallas como Productos e Inventario), sin
+necesitar ningún cambio en el servidor.
+
+**Es un concepto aparte de "Familia"** (la lista fija Vacuno/Cerdo/Pollo/
+Otros que ya usa Entrada de cámara) — en esa pantalla ahora conviven los
+dos filtros sin relación entre sí: "Familia" sigue siendo obligatoria y
+fija, y el nuevo filtro de categoría (jerárquico, el mismo de todo el
+catálogo) es opcional y solo para acotar la búsqueda.
+
+Probado de punta a punta contra el servidor real: con un producto
+"COSTILLA DE CERDO PRUEBA" (categoría de prueba "Cerdo") y otro "COSTILLA
+DE VACUNO PRUEBA" (categoría Vacuno), buscar "COSTILLA" sin filtro trae
+los dos en ambas pantallas; eligiendo la categoría de prueba en el
+selector de esa línea, el buscador muestra solo el producto de esa
+categoría — en Cargar factura y en Entrada de cámara — datos de prueba
+eliminados después.
+
+### Notificación flotante cuando llega un pedido web nuevo
+El usuario reportó que a veces se les pasa un pedido nuevo de la página
+web ("A veces se les pasa"). El sistema ya avisaba de situaciones
+críticas una vez al día por tipo (ver "Avisos críticos proactivos" más
+arriba), pero ese patrón no sirve para esto — un pedido nuevo es un
+evento puntual distinto cada vez, no un estado que se mantiene, así que
+se construyó un mecanismo aparte.
+
+- **`web/src/lib/pedidosWebAviso.ts`** (nuevo): guarda en `localStorage`
+  el mayor id de pedido web ya notificado (`pedidosWebUltimoIdVisto`) — en
+  cada chequeo, compara contra los pedidos pendientes actuales y notifica
+  solo los que tengan un id mayor al último visto. La primera vez que
+  corre (localStorage vacío) no notifica ningún pedido que ya estuviera
+  pendiente de antes — solo memoriza el máximo actual, para no bombardear
+  con un historial completo apenas se abre el programa por primera vez.
+- **Chequeo cada 2 minutos** (`Layout.tsx`, más seguido que los 5 minutos
+  de los avisos críticos, a propósito — un pedido nuevo conviene notarlo
+  pronto) — por cada pedido nuevo: un toast flotante (siempre) y, si el
+  navegador lo permite, una notificación nativa del sistema operativo
+  (igual que ya hacían los avisos críticos, pidiendo permiso la primera
+  vez). Se salta en "modo cámara" (la app del celular dedicada a Salida de
+  cámara, que no necesita esto).
+- **Badge en el menú**: el ítem "🛵 Pedidos web" ahora muestra la cantidad
+  de pedidos pendientes (mismo patrón ya usado para el badge de "🔔
+  Avisos").
+
+Probado con Playwright, simulando un pedido pendiente nuevo (interceptando
+la llamada a `/api/pedidos-web` y el constructor `Notification`, mismo
+patrón ya usado para probar los avisos críticos): aparece el toast "🛵
+Nuevo pedido web" con el nombre del cliente y el tipo de entrega, se
+dispara la notificación nativa, y el badge del menú muestra la cantidad
+correcta.
+
+### Reporte de % de venta por categoría, completo (sin límite de top 5/10)
+El usuario pidió ver el % de venta de **todos** los productos agrupados
+por categoría, no solo los 5/10 más vendidos que ya mostraban los
+listados existentes — para identificar qué cortes se venden más y tomar
+decisiones comerciales.
+
+Se extendió `calcularReporteVentas` (`server/routes/reportes.ts`, ya
+reutilizada por su endpoint REST y por el asistente de IA) agregando un
+campo nuevo `ventasPorCategoria`: agrupa todos los productos con ventas
+en el rango por su categoría raíz (nivel 1, calculada con una sola
+consulta a la tabla de categorías, no una por producto), con cantidad e
+ingreso por categoría y por producto, más el % que representa cada uno
+tanto dentro de su categoría como sobre el total general — sin ningún
+límite de cantidad, a diferencia de `masVendidosPorCantidad`/
+`masVendidosPorIngreso` (que se mantienen igual, para los listados
+rápidos de "más vendidos" que ya existían).
+
+En Reportes → Ventas, una sección nueva "% de venta por categoría (todos
+los productos)" muestra una tarjeta desplegable (`<details>`, mismo patrón
+ya usado en "Ver lotes ingresados" de Cámara) por categoría, con su % del
+ingreso/cantidad total y una tabla con cada producto de esa categoría
+(cantidad, % de la categoría, ingreso, % de la categoría, % del total
+general).
+
+Probado de punta a punta: con ventas de prueba reales (2 productos
+Vacuno por $15.000 y 1 producto Cerdo (x2) por $10.000, total $25.000),
+el endpoint devolvió exactamente Vacuno 60% del ingreso/50% de la
+cantidad y Cerdo 40%/50% — calzando con el cálculo manual — y la sección
+nueva en Reportes mostró las categorías desplegables correctamente (con
+el total de 30 días por defecto de la pantalla, que incluye además otras
+ventas de prueba más antiguas ya existentes en la base de datos de
+desarrollo, sin afectar la corrección del cálculo) — datos de prueba
+(ventas, productos y categoría) eliminados después.
+
+### Charcutería — pendiente, a pedido explícito del usuario
+El usuario pidió además modificar la sección de charcutería, pero aclaró
+"eso lo dejaremos para más adelante" — no se tocó nada todavía, queda
+pendiente para cuando lo pida.

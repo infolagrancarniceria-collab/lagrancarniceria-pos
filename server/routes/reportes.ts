@@ -3,6 +3,30 @@ import { prisma } from "../db";
 
 export const reportesRouter = Router();
 
+// Mapa productoId → categoría raíz (nivel 1), armado con una sola consulta
+// a la tabla de categorías (chica) en vez de una consulta por producto —
+// mismo patrón ya usado para el costo en "Mejor margen"/Productos. Se usa
+// para agrupar ventas por categoría en el reporte completo (ver más abajo).
+async function construirMapaCategoriaRaizPorProducto(): Promise<Map<number, { id: number; nombre: string }>> {
+  const categorias = await prisma.categoria.findMany({ select: { id: true, nombre: true, padreId: true } });
+  const porId = new Map(categorias.map((c) => [c.id, c]));
+
+  function raizDe(categoriaId: number): { id: number; nombre: string } {
+    let actual = porId.get(categoriaId)!;
+    while (actual.padreId !== null) {
+      actual = porId.get(actual.padreId)!;
+    }
+    return { id: actual.id, nombre: actual.nombre };
+  }
+
+  const productos = await prisma.producto.findMany({ select: { id: true, categoriaId: true } });
+  const mapa = new Map<number, { id: number; nombre: string }>();
+  for (const p of productos) {
+    mapa.set(p.id, raizDe(p.categoriaId));
+  }
+  return mapa;
+}
+
 const TREINTA_DIAS_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Los inputs <input type="date"> del frontend mandan "YYYY-MM-DD" sin hora.
@@ -77,6 +101,64 @@ export async function calcularReporteVentas(desdeTexto?: unknown, hastaTexto?: u
     .sort((a, b) => b.ingreso - a.ingreso)
     .slice(0, 10);
 
+  // Desglose COMPLETO por categoría — a pedido del usuario, que necesita
+  // ver el % de venta de TODOS los productos agrupados por categoría (ej.
+  // "qué cortes se venden más"), no solo un top 5/10 como los de arriba.
+  const categoriaPorProducto = await construirMapaCategoriaRaizPorProducto();
+  const totalCantidad = Array.from(porProducto.values()).reduce((s, p) => s + p.cantidad, 0);
+  const totalIngresoItems = Array.from(porProducto.values()).reduce((s, p) => s + p.ingreso, 0);
+
+  const porCategoriaMapa = new Map<
+    number,
+    {
+      categoriaId: number;
+      categoriaNombre: string;
+      cantidad: number;
+      ingreso: number;
+      productos: { productoId: number; plu: string; descripcion: string; cantidad: number; ingreso: number }[];
+    }
+  >();
+  for (const p of porProducto.values()) {
+    const raiz = categoriaPorProducto.get(p.productoId) ?? { id: 0, nombre: "Sin categorizar" };
+    const actual = porCategoriaMapa.get(raiz.id) ?? {
+      categoriaId: raiz.id,
+      categoriaNombre: raiz.nombre,
+      cantidad: 0,
+      ingreso: 0,
+      productos: [],
+    };
+    actual.cantidad += p.cantidad;
+    actual.ingreso += p.ingreso;
+    actual.productos.push({
+      productoId: p.productoId,
+      plu: p.plu,
+      descripcion: p.descripcion,
+      cantidad: p.cantidad,
+      ingreso: p.ingreso,
+    });
+    porCategoriaMapa.set(raiz.id, actual);
+  }
+
+  const ventasPorCategoria = Array.from(porCategoriaMapa.values())
+    .map((c) => ({
+      categoriaId: c.categoriaId,
+      categoriaNombre: c.categoriaNombre,
+      cantidad: c.cantidad,
+      ingreso: c.ingreso,
+      porcentajeCantidadTotal: totalCantidad > 0 ? (c.cantidad / totalCantidad) * 100 : 0,
+      porcentajeIngresoTotal: totalIngresoItems > 0 ? (c.ingreso / totalIngresoItems) * 100 : 0,
+      productos: c.productos
+        .map((p) => ({
+          ...p,
+          porcentajeCantidadCategoria: c.cantidad > 0 ? (p.cantidad / c.cantidad) * 100 : 0,
+          porcentajeIngresoCategoria: c.ingreso > 0 ? (p.ingreso / c.ingreso) * 100 : 0,
+          porcentajeCantidadTotal: totalCantidad > 0 ? (p.cantidad / totalCantidad) * 100 : 0,
+          porcentajeIngresoTotal: totalIngresoItems > 0 ? (p.ingreso / totalIngresoItems) * 100 : 0,
+        }))
+        .sort((a, b) => b.ingreso - a.ingreso),
+    }))
+    .sort((a, b) => b.ingreso - a.ingreso);
+
   return {
     desde: desde.toISOString(),
     hasta: hasta.toISOString(),
@@ -84,6 +166,7 @@ export async function calcularReporteVentas(desdeTexto?: unknown, hastaTexto?: u
     totalVentas,
     masVendidosPorCantidad,
     masVendidosPorIngreso,
+    ventasPorCategoria,
   };
 }
 

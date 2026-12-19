@@ -7,6 +7,7 @@ import {
   FAMILIAS_CAMARA,
   PROCEDENCIAS_VACUNO,
   type CajaCamara,
+  type Categoria,
   type FamiliaCamara,
   type ProcedenciaCamara,
   type Producto,
@@ -19,6 +20,7 @@ import { EtiquetaCamara } from "../components/EtiquetaCamara";
 import { imprimirEtiquetaCamara, imprimirEtiquetasLoteCamara } from "../lib/imprimir";
 import { mostrarToast } from "../lib/toast";
 import ModalAlerta from "../components/ModalAlerta";
+import SelectorCategoria from "../components/SelectorCategoria";
 
 interface LineaForm {
   id: number;
@@ -38,6 +40,10 @@ interface LineaForm {
   // elegirProducto) — se puede destildar por línea si ese producto puntual
   // no lleva el impuesto.
   aplicaIvaCarne: boolean;
+  // Filtro opcional de categoría (independiente de "Familia", que es una
+  // lista fija de cámara) — a pedido del usuario, para acotar el buscador
+  // de producto cuando hay nombres parecidos en otras categorías.
+  categoriaId: number | "";
 }
 
 // Impuestos de la factura, para poder comparar el total contra el papel
@@ -66,6 +72,7 @@ function lineaVacia(id: number): LineaForm {
     pesoValor: "",
     costoNetoKg: "",
     aplicaIvaCarne: false,
+    categoriaId: "",
   };
 }
 
@@ -82,6 +89,7 @@ export default function CamaraEntrada() {
   const [proveedores, setProveedores] = useState<Proveedor[]>([]);
   const [buscarProveedor, setBuscarProveedor] = useState("");
   const [proveedorSeleccionado, setProveedorSeleccionado] = useState<Proveedor | null>(null);
+  const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [numeroFactura, setNumeroFactura] = useState("");
   const [fecha, setFecha] = useState(hoy());
 
@@ -105,6 +113,7 @@ export default function CamaraEntrada() {
 
   useEffect(() => {
     api.proveedores.listar().then(setProveedores).catch((e) => setError(e.message));
+    api.categorias.listar().then(setCategorias).catch((e) => setError(e.message));
   }, []);
 
   function verificarDuplicado(proveedorId: number, numeroFacturaTexto: string) {
@@ -129,16 +138,28 @@ export default function CamaraEntrada() {
     setLineas((actual) => actual.map((l) => (l.id === id ? { ...l, ...cambios } : l)));
   }
 
-  function buscarProductoLinea(id: number, texto: string) {
+  // El filtro de categoría es opcional, a pedido del usuario: elegirla (ej.
+  // "Vacuno") acota el buscador a solo esa categoría; vacío busca en todo
+  // el catálogo, igual que antes. Es independiente de "Familia" (la lista
+  // fija Vacuno/Cerdo/Pollo/Otros de cámara).
+  function buscarProductoLinea(id: number, texto: string, categoriaId: number | "") {
     actualizarLinea(id, { buscarProducto: texto, producto: null, info: null });
     if (!texto.trim()) {
       actualizarLinea(id, { resultados: [] });
       return;
     }
     api.productos
-      .listar({ buscar: texto })
+      .listar({ buscar: texto, categoriaId: categoriaId || undefined })
       .then((resultados) => actualizarLinea(id, { resultados }))
       .catch((e) => setError(e.message));
+  }
+
+  function cambiarCategoriaLinea(id: number, categoriaId: number | "") {
+    actualizarLinea(id, { categoriaId });
+    const linea = lineas.find((l) => l.id === id);
+    if (linea && !linea.producto && linea.buscarProducto.trim()) {
+      buscarProductoLinea(id, linea.buscarProducto, categoriaId);
+    }
   }
 
   function elegirProducto(id: number, producto: Producto) {
@@ -498,6 +519,18 @@ export default function CamaraEntrada() {
                 </label>
               )}
 
+              {!l.producto && (
+                <label>
+                  Filtrar por categoría (opcional)
+                  <SelectorCategoria
+                    categorias={categorias}
+                    value={l.categoriaId}
+                    onChange={(v) => cambiarCategoriaLinea(l.id, v)}
+                    etiquetaTodas="Todas las categorías"
+                  />
+                </label>
+              )}
+
               <label>
                 Producto o corte
                 <div className="buscador-producto">
@@ -505,7 +538,7 @@ export default function CamaraEntrada() {
                     type="text"
                     placeholder="Buscar por PLU o nombre..."
                     value={l.producto ? l.producto.descripcion : l.buscarProducto}
-                    onChange={(e) => buscarProductoLinea(l.id, e.target.value)}
+                    onChange={(e) => buscarProductoLinea(l.id, e.target.value, l.categoriaId)}
                   />
                   {!l.producto && l.buscarProducto.trim() && (
                     <div className="resultados-busqueda">

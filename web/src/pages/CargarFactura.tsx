@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, calcularMargen, formatoCLP, type Producto, type Proveedor } from "../api";
+import { api, calcularMargen, formatoCLP, type Categoria, type Producto, type Proveedor } from "../api";
 import { useUsuario } from "../context/UsuarioContext";
 import { manejarEnterComoTab } from "../hooks/useEnterNavigation";
 import { mostrarToast } from "../lib/toast";
 import ModalAlerta from "../components/ModalAlerta";
+import SelectorCategoria from "../components/SelectorCategoria";
 
 interface LineaForm {
   id: number;
@@ -17,6 +18,10 @@ interface LineaForm {
   // puede destildar por línea si ese producto puntual no lleva el impuesto
   // (ver ProductoForm.tsx — se marca a mano por producto, no se adivina).
   aplicaIvaCarne: boolean;
+  // Filtro opcional, a pedido del usuario — elegir una categoría (ej.
+  // "Vacuno") acota el buscador de producto a solo esa categoría, para no
+  // tener que leer nombres parecidos de otras categorías al tipear.
+  categoriaId: number | "";
 }
 
 // Impuestos de la factura, para poder comparar el total contra el papel
@@ -39,6 +44,7 @@ function lineaVacia(id: number): LineaForm {
     cantidad: "",
     costoUnitario: "",
     aplicaIvaCarne: false,
+    categoriaId: "",
   };
 }
 
@@ -54,6 +60,7 @@ export default function CargarFactura() {
   const [proveedores, setProveedores] = useState<Proveedor[]>([]);
   const [buscarProveedor, setBuscarProveedor] = useState("");
   const [proveedorSeleccionado, setProveedorSeleccionado] = useState<Proveedor | null>(null);
+  const [categorias, setCategorias] = useState<Categoria[]>([]);
 
   const [numeroFactura, setNumeroFactura] = useState("");
   const [fecha, setFecha] = useState(hoy());
@@ -65,6 +72,7 @@ export default function CargarFactura() {
 
   useEffect(() => {
     api.proveedores.listar().then(setProveedores).catch((e) => setError(e.message));
+    api.categorias.listar().then(setCategorias).catch((e) => setError(e.message));
   }, []);
 
   const proveedoresFiltrados = buscarProveedor.trim()
@@ -75,16 +83,27 @@ export default function CargarFactura() {
     setLineas((actual) => actual.map((l) => (l.id === id ? { ...l, ...cambios } : l)));
   }
 
-  function buscarProductoLinea(id: number, texto: string) {
+  // El filtro de categoría es opcional, a pedido del usuario: elegirla (ej.
+  // "Vacuno") acota el buscador a solo esa categoría; se puede dejar vacío
+  // para buscar en todo el catálogo, igual que antes.
+  function buscarProductoLinea(id: number, texto: string, categoriaId: number | "") {
     actualizarLinea(id, { buscarProducto: texto, producto: null });
     if (!texto.trim()) {
       actualizarLinea(id, { resultados: [] });
       return;
     }
     api.productos
-      .listar({ buscar: texto })
+      .listar({ buscar: texto, categoriaId: categoriaId || undefined })
       .then((resultados) => actualizarLinea(id, { resultados }))
       .catch((e) => setError(e.message));
+  }
+
+  function cambiarCategoriaLinea(id: number, categoriaId: number | "") {
+    actualizarLinea(id, { categoriaId });
+    const linea = lineas.find((l) => l.id === id);
+    if (linea && !linea.producto && linea.buscarProducto.trim()) {
+      buscarProductoLinea(id, linea.buscarProducto, categoriaId);
+    }
   }
 
   function agregarLinea() {
@@ -244,12 +263,22 @@ export default function CargarFactura() {
                 return (
                   <tr key={l.id}>
                     <td>
+                      {!l.producto && (
+                        <div className="fila-inline" style={{ marginBottom: "0.4rem" }}>
+                          <SelectorCategoria
+                            categorias={categorias}
+                            value={l.categoriaId}
+                            onChange={(v) => cambiarCategoriaLinea(l.id, v)}
+                            etiquetaTodas="Todas las categorías"
+                          />
+                        </div>
+                      )}
                       <div className="buscador-producto">
                         <input
                           type="text"
                           placeholder="Buscar por PLU o nombre..."
                           value={l.producto ? l.producto.descripcion : l.buscarProducto}
-                          onChange={(e) => buscarProductoLinea(l.id, e.target.value)}
+                          onChange={(e) => buscarProductoLinea(l.id, e.target.value, l.categoriaId)}
                         />
                         {!l.producto && l.buscarProducto.trim() && (
                           <div className="resultados-busqueda">

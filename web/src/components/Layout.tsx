@@ -5,6 +5,7 @@ import { useUsuario } from "../context/UsuarioContext";
 import { modoCajaActivo } from "../lib/modoCaja";
 import { modoCamaraActivo } from "../lib/modoCamara";
 import { contarAvisos, notificarNuevosAvisosSiCorresponde } from "../lib/avisos";
+import { detectarPedidosWebNuevos, notificarPedidosWebNuevos } from "../lib/pedidosWebAviso";
 import { ToastHost } from "./ToastHost";
 import BotonVolver from "./BotonVolver";
 
@@ -13,12 +14,18 @@ import BotonVolver from "./BotonVolver";
 // quedar abierto horas seguidas.
 const INTERVALO_CHEQUEO_AVISOS_MS = 5 * 60 * 1000;
 
+// Más seguido que los avisos críticos — a pedido del usuario ("a veces se
+// les pasa"), un pedido web nuevo es algo que conviene notar pronto, no
+// solo cada 5 minutos.
+const INTERVALO_CHEQUEO_PEDIDOS_WEB_MS = 2 * 60 * 1000;
+
 export default function Layout() {
   const { usuario, setUsuario } = useUsuario();
   const navigate = useNavigate();
   const modoCaja = modoCajaActivo();
   const modoCamara = modoCamaraActivo();
   const [avisos, setAvisos] = useState<AvisosCriticos | null>(null);
+  const [pedidosWebPendientes, setPedidosWebPendientes] = useState(0);
 
   function cambiarUsuario() {
     setUsuario(null);
@@ -38,6 +45,23 @@ export default function Layout() {
     }
     chequear();
     const id = setInterval(chequear, INTERVALO_CHEQUEO_AVISOS_MS);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (modoCamara) return; // la app instalada en el celular no necesita esto
+    function chequear() {
+      api.pedidosWeb
+        .listar("pendiente")
+        .then((pendientes) => {
+          setPedidosWebPendientes(pendientes.length);
+          notificarPedidosWebNuevos(detectarPedidosWebNuevos(pendientes));
+        })
+        .catch(() => {});
+    }
+    chequear();
+    const id = setInterval(chequear, INTERVALO_CHEQUEO_PEDIDOS_WEB_MS);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -105,7 +129,7 @@ export default function Layout() {
               <Item to="/gastos" emoji="🧾" etiqueta="Gastos" />
               <Item to="/caja" emoji="🧮" etiqueta="Caja" />
               <Item to="/caja/creditos" emoji="🤝" etiqueta="Créditos" />
-              <Item to="/pedidos-web" emoji="🛵" etiqueta="Pedidos web" />
+              <Item to="/pedidos-web" emoji="🛵" etiqueta="Pedidos web" badge={pedidosWebPendientes} />
               <Item to="/camara" emoji="❄️" etiqueta="Cámara" />
               <Item to="/asistente" emoji="🤖" etiqueta="Asistente" />
               <Item to="/balanza" emoji="⚖️" etiqueta="Balanza" />

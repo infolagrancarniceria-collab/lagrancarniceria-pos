@@ -551,6 +551,28 @@ export interface ReportePrecios {
   }[];
 }
 
+export interface ReporteVentasProducto {
+  productoId: number;
+  plu: string;
+  descripcion: string;
+  cantidad: number;
+  ingreso: number;
+  porcentajeCantidadCategoria: number;
+  porcentajeIngresoCategoria: number;
+  porcentajeCantidadTotal: number;
+  porcentajeIngresoTotal: number;
+}
+
+export interface ReporteVentasCategoria {
+  categoriaId: number;
+  categoriaNombre: string;
+  cantidad: number;
+  ingreso: number;
+  porcentajeCantidadTotal: number;
+  porcentajeIngresoTotal: number;
+  productos: ReporteVentasProducto[];
+}
+
 export interface ReporteVentas {
   desde: string;
   hasta: string;
@@ -558,6 +580,11 @@ export interface ReporteVentas {
   totalVentas: number;
   masVendidosPorCantidad: { productoId: number; plu: string; descripcion: string; cantidad: number; ingreso: number }[];
   masVendidosPorIngreso: { productoId: number; plu: string; descripcion: string; cantidad: number; ingreso: number }[];
+  // Desglose completo (sin límite de top 5/10) agrupado por categoría — a
+  // diferencia de los dos campos de arriba, acá aparecen TODOS los
+  // productos con ventas en el rango, con su % dentro de la categoría y
+  // sobre el total general.
+  ventasPorCategoria: ReporteVentasCategoria[];
 }
 
 export interface HistorialEntrada {

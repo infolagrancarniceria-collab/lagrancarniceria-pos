@@ -142,6 +142,49 @@ export default function Reportes() {
               )}
             </tbody>
           </table>
+
+          <h3>% de venta por categoría (todos los productos)</h3>
+          <p className="ayuda">
+            A diferencia de los dos listados de arriba (solo los 10 primeros), acá aparecen todos los productos con
+            ventas en el período, agrupados por categoría — para ver qué cortes se venden más, no solo los más
+            destacados.
+          </p>
+          {reporteVentas.ventasPorCategoria.length === 0 && <p className="ayuda">No hubo ventas en este período.</p>}
+          {reporteVentas.ventasPorCategoria.map((c) => (
+            <details key={c.categoriaId} className="detalle-lotes">
+              <summary>
+                <strong>{c.categoriaNombre}</strong> — {c.porcentajeIngresoTotal.toFixed(1)}% del ingreso ·{" "}
+                {c.porcentajeCantidadTotal.toFixed(1)}% de la cantidad vendida ({formatoCLP(c.ingreso)},{" "}
+                {c.productos.length} producto{c.productos.length === 1 ? "" : "s"})
+              </summary>
+              <table className="tabla">
+                <thead>
+                  <tr>
+                    <th>PLU</th>
+                    <th>Descripción</th>
+                    <th>Cantidad</th>
+                    <th>% de la categoría</th>
+                    <th>Ingreso</th>
+                    <th>% de la categoría</th>
+                    <th>% del total general</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {c.productos.map((p) => (
+                    <tr key={p.productoId}>
+                      <td>{p.plu}</td>
+                      <td>{p.descripcion}</td>
+                      <td>{p.cantidad}</td>
+                      <td>{p.porcentajeCantidadCategoria.toFixed(1)}%</td>
+                      <td>{formatoCLP(p.ingreso)}</td>
+                      <td>{p.porcentajeIngresoCategoria.toFixed(1)}%</td>
+                      <td>{p.porcentajeIngresoTotal.toFixed(1)}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          ))}
         </section>
       )}
 
