@@ -221,6 +221,234 @@ export async function repararColumnasCorruptas(): Promise<void> {
   }
 }
 
+// Separa por comas de "nivel superior" (fuera de cualquier paréntesis) —
+// necesario para no partir una columna en medio de algo como
+// FOREIGN KEY ("categoriaId") REFERENCES "Categoria" ("id").
+function dividirPorComaNivelSuperior(texto: string): string[] {
+  const partes: string[] = [];
+  let profundidad = 0;
+  let actual = "";
+  for (const caracter of texto) {
+    if (caracter === "(") profundidad++;
+    if (caracter === ")") profundidad--;
+    if (caracter === "," && profundidad === 0) {
+      partes.push(actual);
+      actual = "";
+    } else {
+      actual += caracter;
+    }
+  }
+  if (actual.trim().length > 0) partes.push(actual);
+  return partes;
+}
+
+// A partir del texto completo de un CREATE TABLE (real o "new_X" de un
+// RedefineTables), saca el nombre y la definición completa de cada columna
+// — ignorando las líneas que son CONSTRAINT/PRIMARY KEY/FOREIGN KEY (esas
+// no son columnas).
+function extraerColumnasDeCreateTable(sentencia: string): Record<string, string> {
+  const inicio = sentencia.indexOf("(");
+  const fin = sentencia.lastIndexOf(")");
+  if (inicio === -1 || fin === -1 || fin <= inicio) return {};
+  const cuerpo = sentencia.slice(inicio + 1, fin);
+
+  const columnas: Record<string, string> = {};
+  for (const parteCruda of dividirPorComaNivelSuperior(cuerpo)) {
+    const parte = parteCruda.trim();
+    if (!parte) continue;
+    const mayus = parte.toUpperCase();
+    if (mayus.startsWith("CONSTRAINT") || mayus.startsWith("PRIMARY KEY") || mayus.startsWith("FOREIGN KEY")) {
+      continue;
+    }
+    const m = parte.match(/^"([^"]+)"\s+([\s\S]+)$/);
+    if (m) columnas[m[1]] = m[2].trim();
+  }
+  return columnas;
+}
+
+// Caso real encontrado en producción (20-dic-2026): un instalador armado
+// ANTES de fusionar con la versión real del sistema (ver CLAUDE.md, "Fusión
+// con la versión real del sistema") se instaló por error sobre una base de
+// datos que ya venía actualizada por una versión más nueva. Ese instalador
+// viejo trae su propia última migración (agregar un campo a Producto para
+// "Packs", función ya descartada), que hace un "RedefineTables" de
+// Producto usando el esquema VIEJO — sin columnas que la versión real ya
+// le había agregado (businessUnitId, esCombo, creadoRapido, etc.). Al
+// copiar los datos de la tabla vieja a la nueva dentro de esa migración,
+// esas columnas no se copiaron — quedaron borradas del esquema físico de
+// verdad, aunque _prisma_migrations siga diciendo que las migraciones que
+// las habían agregado (que sí corrieron antes, de verdad) están aplicadas.
+//
+// Por eso esta función NO confía en _prisma_migrations: lee directamente
+// el SQL real de CADA migración de la carpeta (todas, no solo las que
+// figuran pendientes) y arma, por tabla, qué columnas/tablas/índices
+// debería tener el esquema al final. Después compara contra lo que existe
+// AHORA MISMO en la base de datos real (pragma_table_info/sqlite_master) y
+// agrega únicamente lo que falta — nunca con DROP TABLE, nunca con RENAME,
+// nunca reconstruyendo una tabla ni copiando datos: solo
+// "CREATE TABLE IF NOT EXISTS", "ALTER TABLE ADD COLUMN" (columna por
+// columna, verificada antes de agregarla) y "CREATE INDEX IF NOT EXISTS".
+// Mismo espíritu que repararColumnasCorruptas: reparar hacia adelante sin
+// arriesgar los datos que ya están ahí.
+export async function repararColumnasFaltantes(carpetaMigraciones: string): Promise<void> {
+  if (!fs.existsSync(carpetaMigraciones)) return;
+
+  const carpetas = fs
+    .readdirSync(carpetaMigraciones, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name)
+    .sort();
+
+  const columnasDeseadas: Record<string, Record<string, string>> = {};
+  const tablasNuevas: Record<string, string> = {};
+  const semillas: Record<string, string[]> = {};
+  const indices: string[] = [];
+
+  for (const nombre of carpetas) {
+    const rutaSql = path.join(carpetaMigraciones, nombre, "migration.sql");
+    if (!fs.existsSync(rutaSql)) continue;
+    const contenido = fs.readFileSync(rutaSql, "utf-8");
+    const sentencias = contenido
+      .split(";")
+      .map(limpiarComentarios)
+      .filter((s) => s.length > 0);
+
+    for (const sentencia of sentencias) {
+      const createTablaRedefinida = sentencia.match(/^CREATE TABLE\s+"new_(\w+)"\s*\(/i);
+      if (createTablaRedefinida) {
+        const tabla = createTablaRedefinida[1];
+        // Un "new_X" de RedefineTables es la lista COMPLETA y definitiva de
+        // columnas de la tabla hasta este punto de la historia — reemplaza
+        // lo acumulado antes (no se suma), porque si una migración posterior
+        // no incluye una columna acá es porque esa columna se eliminó a
+        // propósito (el equivalente a un DROP COLUMN en SQLite). Sumarla en
+        // vez de reemplazarla resucitaría columnas borradas a propósito
+        // (encontrado real: "Producto.agotadoWeb", agregada por una
+        // migración y eliminada por la siguiente al cambiar a
+        // "disponibilidadWeb").
+        columnasDeseadas[tabla] = extraerColumnasDeCreateTable(sentencia);
+        continue;
+      }
+
+      const createNuevaTabla = sentencia.match(/^CREATE TABLE\s+"(\w+)"\s*\(/i);
+      if (createNuevaTabla) {
+        const tabla = createNuevaTabla[1];
+        tablasNuevas[tabla] = sentencia.replace(/^CREATE TABLE/i, "CREATE TABLE IF NOT EXISTS");
+        columnasDeseadas[tabla] = extraerColumnasDeCreateTable(sentencia);
+        continue;
+      }
+
+      const alterAddColumn = sentencia.match(/^ALTER TABLE\s+"(\w+)"\s+ADD COLUMN\s+([\s\S]+)$/i);
+      if (alterAddColumn && !alterAddColumn[1].startsWith("new_")) {
+        const tabla = alterAddColumn[1];
+        const m = alterAddColumn[2].trim().match(/^"([^"]+)"\s+([\s\S]+)$/);
+        if (m) {
+          columnasDeseadas[tabla] = columnasDeseadas[tabla] ?? {};
+          columnasDeseadas[tabla][m[1]] = m[2].trim();
+        }
+        continue;
+      }
+
+      const insertLiteral = sentencia.match(/^INSERT INTO\s+"(\w+)"\s*\(/i);
+      if (insertLiteral && !insertLiteral[1].startsWith("new_") && !/\bSELECT\b/i.test(sentencia)) {
+        const tabla = insertLiteral[1];
+        semillas[tabla] = semillas[tabla] ?? [];
+        semillas[tabla].push(sentencia);
+        continue;
+      }
+
+      const createIndice = sentencia.match(/^CREATE\s+(UNIQUE\s+)?INDEX\s+"([^"]+)"\s+ON\s+"(\w+)"/i);
+      if (createIndice) {
+        const convertida = sentencia
+          .replace(/^CREATE UNIQUE INDEX/i, "CREATE UNIQUE INDEX IF NOT EXISTS")
+          .replace(/^CREATE INDEX/i, "CREATE INDEX IF NOT EXISTS");
+        indices.push(convertida);
+        continue;
+      }
+      // Cualquier otra sentencia (DROP TABLE, RENAME TO, INSERT...SELECT,
+      // PRAGMA) se ignora a propósito — nunca se ejecuta acá.
+    }
+  }
+
+  const tablasReales = new Set(
+    (
+      await prisma.$queryRawUnsafe<{ name: string }[]>(
+        `SELECT name FROM sqlite_master WHERE type = 'table'`
+      )
+    ).map((t) => t.name)
+  );
+
+  for (const [tabla, sentenciaCreate] of Object.entries(tablasNuevas)) {
+    if (tablasReales.has(tabla)) continue;
+    try {
+      await prisma.$executeRawUnsafe(sentenciaCreate);
+      tablasReales.add(tabla);
+      console.log(`repararColumnasFaltantes: se creó la tabla "${tabla}" (faltaba por completo).`);
+      for (const semilla of semillas[tabla] ?? []) {
+        try {
+          await prisma.$executeRawUnsafe(semilla);
+        } catch (e) {
+          console.error(
+            `repararColumnasFaltantes: no se pudo insertar el dato inicial de "${tabla}":`,
+            (e as Error).message
+          );
+        }
+      }
+    } catch (e) {
+      console.error(`repararColumnasFaltantes: no se pudo crear la tabla "${tabla}":`, (e as Error).message);
+    }
+  }
+
+  for (const [tabla, columnas] of Object.entries(columnasDeseadas)) {
+    if (!tablasReales.has(tabla)) continue;
+    let columnasReales: Set<string>;
+    try {
+      const filas = await prisma.$queryRawUnsafe<{ name: string }[]>(
+        `SELECT name FROM pragma_table_info('${tabla}')`
+      );
+      columnasReales = new Set(filas.map((f) => f.name));
+    } catch {
+      continue;
+    }
+    for (const [columna, definicion] of Object.entries(columnas)) {
+      if (columnasReales.has(columna)) continue;
+      try {
+        await prisma.$executeRawUnsafe(`ALTER TABLE "${tabla}" ADD COLUMN "${columna}" ${definicion}`);
+        console.log(
+          `repararColumnasFaltantes: se agregó la columna "${tabla}.${columna}" (faltaba en la base de datos real).`
+        );
+      } catch (e) {
+        console.error(`repararColumnasFaltantes: no se pudo agregar "${tabla}.${columna}":`, (e as Error).message);
+      }
+    }
+  }
+
+  for (const sentenciaIndice of indices) {
+    try {
+      await prisma.$executeRawUnsafe(sentenciaIndice);
+    } catch (e) {
+      console.error("repararColumnasFaltantes: no se pudo crear un índice:", (e as Error).message);
+    }
+  }
+
+  // Caso puntual ya confirmado: si recién se volvió a agregar
+  // Producto.esCombo (porque el instalador viejo la había borrado sin
+  // querer, ver más arriba), los productos que SÍ eran combos quedan con
+  // el flag en false por defecto — pero sus componentes siguen intactos en
+  // ComboComponente (esa tabla nunca se tocó). Se repone el flag solo para
+  // esos productos específicos, sin inventar nada: se marca esCombo=true
+  // donde ComboComponente diga que ese producto es el combo.
+  if (tablasReales.has("Producto") && tablasReales.has("ComboComponente")) {
+    try {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "Producto" SET "esCombo" = true WHERE "id" IN (SELECT DISTINCT "comboProductoId" FROM "ComboComponente")`
+      );
+    } catch (e) {
+      console.error("repararColumnasFaltantes: no se pudo reponer el flag esCombo:", (e as Error).message);
+    }
+  }
+}
+
 // Ventana de tiempo dentro de la cual se asume que un grupo de cajas se
 // creó de una sola vez (mismo lote) — la entrada de un lote real crea sus
 // cajas en un for-loop dentro de una transacción, así que quedan a pocos

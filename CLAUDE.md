@@ -3932,3 +3932,103 @@ unidad", mismo resultado (y sigue excluyendo correctamente los productos
 pesables que no son de la familia "Congelados", la restricción que ya
 tenía ese modo desde antes, sin que el filtro nuevo la afecte) — datos de
 prueba limpiados después.
+
+## Bug grave (20-12-2026): instalador viejo encima de una base ya actualizada borró columnas de Producto
+El usuario reportó, después de instalar un instalador nuevo: "aparece error
+interno del servidor, al parecer se borraron los productos, los PLU y
+demás" — en todas las pantallas, pidiendo explícitamente ir directo a la
+corrección ("apurate!") en vez de seguir pidiendo diagnósticos.
+
+### Qué pasó en realidad (diagnosticado con el reporte real de `/api/diagnostico`
+del propio usuario — no se adivinó nada)
+**Los productos y las ventas NUNCA se borraron** — los 327 productos
+seguían todos ahí, con el mismo PLU y los mismos nombres. Lo que pasó es
+más específico y peor de lo que parecía: el 19-12-2026 el usuario instaló,
+sin saberlo, una versión **vieja** del programa (de antes de la fusión
+grande con `main`, ver "Fusión con la versión real del sistema" más
+arriba) **encima de una base de datos que ya venía de una versión más
+nueva**. Esa versión vieja todavía traía una migración propia que ya no
+existe en el sistema actual (`producto_pack`, de la funcionalidad "Packs"
+que se descartó a favor de "Combo" en la fusión) — y como para esa
+migración vieja esa era la única "pendiente" que le faltaba aplicar según
+su propio control de versiones, la ejecutó de verdad contra la base real.
+
+Esa migración reconstruye la tabla `Producto` entera (técnica estándar de
+SQLite para agregar/quitar columnas, "RedefineTables": crea una tabla
+nueva con la lista de columnas que esa versión vieja conocía, copia los
+datos, borra la vieja, renombra la nueva) — pero su lista de columnas era
+la de **antes** de la fusión, así que al copiar los datos **dejó afuera
+sin querer** 5 columnas reales que sí existían en la base ya actualizada:
+`businessUnitId`, `esCombo`, `creadoRapido`, `pesoPromedioTrozoGramos`,
+`opcionesUnidad`. Los datos de esas 5 columnas (para los 327 productos) se
+perdieron en ese momento — el resto de cada producto (PLU, nombre, precio,
+categoría, stock) nunca se tocó. El registro de "qué migraciones están
+aplicadas" ni se enteró del problema (porque es una migración distinta,
+vieja, la que corrió) — por eso el programa no avisaba nada raro al
+iniciar, hasta que una pantalla pedía alguna de esas 5 columnas y ahí
+reventaba con "Error interno del servidor" (confirmado con el log real:
+`The column main.Producto.businessUnitId does not exist`).
+
+### La corrección: reparación automática al iniciar, nunca destructiva
+Nueva función `repararColumnasFaltantes()` (`server/lib/migraciones.ts`),
+llamada en el arranque del servidor (`server/index.ts`) justo después de
+aplicar las migraciones pendientes de siempre. A diferencia de una
+migración normal, **nunca usa `DROP TABLE`, `RENAME`, ni copia/reconstruye
+ninguna tabla** — es puramente aditiva:
+- Lee el SQL real de **todas** las migraciones del programa (sin confiar
+  en el registro de "aplicadas", que es justo lo que este incidente
+  demostró que no alcanza a detectar un caso así) y calcula qué tablas,
+  columnas e índices debería tener la base de datos al final de toda esa
+  historia.
+- Compara contra lo que la base de datos real tiene físicamente ahora
+  mismo, y agrega **solo lo que falta**: `CREATE TABLE IF NOT EXISTS` para
+  una tabla completa, `ALTER TABLE ADD COLUMN` columna por columna (cada
+  una verificada antes de agregarla) para columnas sueltas, `CREATE INDEX
+  IF NOT EXISTS` para índices. Nunca borra ni reemplaza una columna o tabla
+  que ya esté ahí.
+- Además, como `esCombo` es una de las columnas que se repone con su valor
+  por defecto (`false`), se agregó un paso específico que la vuelve a
+  marcar `true` para cualquier producto que todavía tenga componentes de
+  combo reales en `ComboComponente` (una tabla aparte, nunca tocada por el
+  incidente) — así los combos que ya existían no quedan "desarmados" visualmente
+  aunque su columna se haya tenido que recrear.
+- **Detalle importante, encontrado y corregido durante las pruebas de esta
+  misma corrección:** la primera versión de este reparador tenía un error
+  propio — al leer el historial de migraciones, sumaba las columnas de
+  **todas** las migraciones sin nunca "restar" una que una migración
+  posterior hubiera quitado a propósito (ej. `agotadoWeb`, agregada en una
+  migración y reemplazada por `disponibilidadWeb` en la siguiente) —
+  hubiera revivido una columna vieja ya descartada sin ningún dato real
+  adentro. Corregido tratando cada `new_X` de una reconstrucción de tabla
+  (RedefineTables) como la lista **completa y definitiva** de columnas de
+  esa tabla hasta ese punto (reemplaza lo anterior, no se suma), mientras
+  que un `ALTER TABLE ADD COLUMN` suelto sí se sigue sumando como una
+  columna nueva de verdad.
+
+**Probado de punta a punta, reproduciendo el incidente real:** se tomó una
+copia de la base de datos correcta (con productos reales marcados como
+combo) y se le aplicó, tal cual, el SQL real de la migración vieja
+`producto_pack` — reproduciendo exactamente la misma corrupción que el
+usuario sufrió (confirmado comparando columna por columna contra el
+reporte real de `/api/diagnostico`). Corriendo la nueva reparación contra
+esa copia dañada: las 5 columnas volvieron con el tipo/valor correcto
+(tomado literalmente del SQL real de la migración que las había agregado
+originalmente), los 13 productos de prueba quedaron con los mismos
+PLU/nombres de antes, y los 3 productos que de verdad eran combos
+recuperaron `esCombo: true`. Confirmado también con consultas reales de
+Prisma (`producto.findMany`, buscar por PLU, traer un combo con sus
+componentes) — las mismas operaciones que fallaban en el log de errores
+real del usuario — funcionando correctamente después de la reparación.
+Corriendo la misma reparación contra una base de datos **nunca dañada**
+(para confirmar que es segura de instalar para todos los usuarios, no solo
+el afectado): no cambia nada (después de corregir el bug de `agotadoWeb`
+de arriba, queda en silencio total — ni una columna de más).
+
+**Para el usuario: no se perdió ningún producto, PLU, venta ni precio.**
+Lo que se dañó fueron 5 datos puntuales de cada producto (si estaba
+marcado como combo, su unidad de negocio, y tres campos de un módulo
+nuevo que recién se estaba usando) — y la próxima vez que abra el programa
+con la versión corregida, el sistema los repone solo, sin que el usuario
+tenga que hacer nada. **Pendiente:** confirmación del usuario de que, tras
+instalar la versión con esta corrección, el error desaparece y los combos
+se ven como antes.

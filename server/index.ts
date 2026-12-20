@@ -41,6 +41,7 @@ import {
   aplicarMigracionesPendientes,
   reconstruirLotesCamaraFaltantes,
   repararColumnasCorruptas,
+  repararColumnasFaltantes,
 } from "./lib/migraciones";
 import { ejecutarRespaldoAutomaticoSiCorresponde } from "./lib/respaldos";
 import { iniciarSyncWeb } from "./lib/syncWeb";
@@ -178,6 +179,12 @@ export async function iniciarServidor(): Promise<void> {
     ? path.join(resourcesPath, "migrations")
     : path.join(__dirname, "../prisma/migrations");
   await aplicarMigracionesPendientes(carpetaMigraciones);
+  // Repone tablas/columnas que la base de datos real debería tener según
+  // las migraciones pero no tiene físicamente — pasa si alguna vez se
+  // instaló una versión vieja del programa encima de una base ya más
+  // nueva (ver el comentario de la función para el caso real que la
+  // motivó). Nunca borra ni reemplaza nada, solo agrega lo que falta.
+  await repararColumnasFaltantes(carpetaMigraciones);
   // Corrige datos corruptos que pueden haber quedado de un intento de
   // reparación manual anterior — ver el comentario de la función para el
   // detalle de qué rompía y por qué.
