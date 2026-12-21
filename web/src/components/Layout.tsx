@@ -151,7 +151,6 @@ export default function Layout() {
               <Seccion etiqueta="Catálogo" />
               <Item to="/productos" emoji="🥩" etiqueta="Productos" />
               <Item to="/productos/margenes" emoji="🧩" etiqueta="Combos" />
-              <Item to="/productos/packs" emoji="📦" etiqueta="Packs" />
               <Item to="/productos/control-precios" emoji="📈" etiqueta="Control de precios" />
               <Item to="/cambio-masivo" emoji="💲" etiqueta="Cambio masivo" />
               <Item to="/historial" emoji="🕘" etiqueta="Historial" />

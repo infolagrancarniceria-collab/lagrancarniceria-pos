@@ -4032,3 +4032,18 @@ con la versión corregida, el sistema los repone solo, sin que el usuario
 tenga que hacer nada. **Pendiente:** confirmación del usuario de que, tras
 instalar la versión con esta corrección, el error desaparece y los combos
 se ven como antes.
+
+### Segundo hallazgo, mismo día: "Packs" en el menú apuntaba a una pantalla que ya no existe
+El usuario reportó, probando el sistema todavía sin la corrección de
+arriba instalada: al hacer clic en "Packs" del menú, aparecía "Error
+Interno" por un instante y después mostraba "la misma página de producto
+normal". Causa, sin relación con el bug de columnas de arriba: la fusión
+con `main` (ver "Fusión con la versión real del sistema") eliminó por
+completo la pantalla de "Packs" (reemplazada por "Combo") — modelo,
+migración, rutas y pantalla — pero dejó **una línea suelta en el menú**
+(`web/src/components/Layout.tsx`) que seguía apuntando a `/productos/packs`,
+una ruta que ya no está registrada en ningún lado. Como el sistema no tiene
+una ruta para eso, cae en la regla general ("ruta no encontrada → volver al
+inicio") y termina mostrando la pantalla de Productos — de ahí la
+confusión. **Arreglado** sacando esa línea del menú — "Combos" (que sí
+funciona, en el ítem de arriba) ya cumple ese rol.
