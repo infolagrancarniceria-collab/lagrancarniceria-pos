@@ -4100,3 +4100,66 @@ prueba con 2 productos reales lo previsualiza sin error y lo crea (aparece
 en Productos marcado "(combo)"); el botón "+ Crear combo manual" lleva al
 formulario de producto nuevo con la casilla ya marcada y el texto corregido
 — datos de prueba (2 productos y 1 combo) eliminados después.
+
+## Combos: descripción manual (piezas enteras, peso variable) + eliminar producto desde su ficha
+A pedido del usuario: "necesito poder eliminar los combos para cuando ya no
+los necesite. También necesito que vaya una descripción (solo texto) en el
+combo, para que la gente sepa cuanto trae. Porque vamos a vender piezas
+enteras y el peso varía." Antes de programar se confirmaron dos puntos con
+el usuario: dónde debía verse esa descripción (**"Solo en la página
+web"** — no en la boleta ni en Caja) y si reusar el campo que ya existía o
+agregar uno nuevo (**"Reutilizar el mismo campo"**).
+
+### Descripción manual en combos
+`Producto.descripcionCorta` (el mismo campo que ya se mandaba a la web para
+cualquier producto) para un combo **se armaba sola y se pisaba siempre**
+(`regenerarDescripcionCombo`, automático en cada `POST`/`DELETE` de
+`combo-componentes`) — problema real para un combo de piezas enteras (ej.
+"medio pollo", "pollo entero"), donde el peso varía y una lista de
+cantidades fijas ("Incluye: 1 un. Pollo entero") no avisa eso.
+
+- **Ya no se pisa sola**: se sacaron los dos llamados automáticos a
+  `regenerarDescripcionCombo` de `POST /:id/combo-componentes` y
+  `DELETE /:id/combo-componentes/:componenteId` (`server/routes/
+  productos.ts`) — agregar o quitar un componente ya no toca la descripción.
+  El `POST /` (crear) y `PUT /:id` (editar) de un producto ya no ignoran
+  `descripcionCorta` cuando `esCombo` es `true` — queda igual de editable
+  que en cualquier otro producto.
+- **Botón "Generar automática (según componentes)"** (`ProductoForm.tsx`,
+  junto al campo, visible solo para un combo ya guardado): llama a un
+  endpoint nuevo, `POST /api/productos/:id/generar-descripcion-combo`, que
+  sigue usando la misma función `regenerarDescripcionCombo` de siempre —
+  arma el texto ("Incluye: ...") como **punto de partida editable**, ya no
+  como algo forzado. Útil para un combo de varios productos distintos
+  (donde si tiene sentido listar cantidades), sin obligar a escribirlo a
+  mano desde cero.
+- **El importador de "pegar texto"** (`POST /api/productos/combos/
+  importar-texto`, pantalla "Crear combos") **sigue armando la descripción
+  sola como antes** — un combo creado así no tiene ningún otro texto que
+  ofrecer, así que seguir generándola automáticamente ahí es lo que
+  corresponde; no se tocó.
+- El texto de ayuda bajo el campo, para un combo, pasó de "Se arma sola..."
+  a aclarar que solo se ve en la web y dar el caso de uso real ("Incluye
+  pollo entero, el peso puede variar").
+
+### Eliminar un producto (o combo) desde su propia ficha
+Antes solo se podía eliminar un producto desde "Seleccionar varios" en
+Productos (selección en bloque) — no había ninguna forma de eliminar uno
+solo mientras se está editando su ficha. **Nuevo botón "Eliminar producto"**
+en `ProductoForm.tsx` (junto a "Guardar", visible solo para un producto ya
+existente, no para uno nuevo sin guardar) — reutiliza exactamente el mismo
+endpoint que ya usaba el borrado en bloque (`DELETE /api/productos/:id`,
+`api.productos.eliminar`, borrado lógico con `activo: false`, no se tocó
+el servidor) con el mismo texto de confirmación de esa pantalla. Al
+confirmar, vuelve a la lista de Productos. No es específico de combos —
+sirve para cualquier producto.
+
+Probado de punta a punta con Playwright contra el servidor real: escribir
+una descripción manual en un combo de prueba y guardarla persiste tras
+recargar la ficha; tocar `combo-componentes` por la API (agregar un
+componente) ya no pisa esa descripción (confirmado consultando el producto
+después); "Generar automática" arma correctamente "Incluye: ..." a partir
+de los componentes; "Eliminar producto" en un producto normal de prueba
+pide confirmación, lo deja `activo: false` y vuelve a la lista — datos de
+prueba eliminados después. `npm run typecheck` y `npm test` (165 tests)
+limpios tras los cambios.

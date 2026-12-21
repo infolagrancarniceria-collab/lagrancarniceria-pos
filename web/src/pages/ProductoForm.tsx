@@ -250,7 +250,6 @@ export default function ProductoForm() {
     try {
       const actualizado = await api.productos.agregarComponenteCombo(productoActual.id, componenteSeleccionado.id, cantidad);
       setProductoActual(actualizado);
-      actualizarCampo("descripcionCorta", actualizado.descripcionCorta ?? "");
       mostrarToast("Componente agregado", `${componenteSeleccionado.descripcion} se agregó a la receta.`);
       setComponenteBusqueda("");
       setComponenteSeleccionado(null);
@@ -271,10 +270,51 @@ export default function ProductoForm() {
     try {
       const actualizado = await api.productos.quitarComponenteCombo(productoActual.id, componenteId);
       setProductoActual(actualizado);
-      actualizarCampo("descripcionCorta", actualizado.descripcionCorta ?? "");
       mostrarToast("Componente quitado", `${descripcion} se quitó de la receta.`, "eliminado");
     } catch (e) {
       setError((e as Error).message);
+    }
+  }
+
+  // Eliminar el producto desde su propia ficha (antes solo era posible desde
+  // "Seleccionar varios" en Productos) — mismo endpoint (borrado lógico,
+  // activo: false) y mismo texto de confirmación que ese flujo masivo.
+  const [eliminando, setEliminando] = useState(false);
+  async function eliminarProducto() {
+    if (!productoActual) return;
+    const confirmado = window.confirm(
+      `¿Eliminar "${productoActual.descripcion}" (PLU ${productoActual.plu})? No se puede deshacer desde esta pantalla — queda oculto del sistema, no se borran sus movimientos ya registrados.`
+    );
+    if (!confirmado) return;
+    setEliminando(true);
+    try {
+      await api.productos.eliminar(productoActual.id);
+      mostrarToast("Producto eliminado", `${productoActual.descripcion} quedó oculto del sistema.`, "eliminado");
+      navigate("/productos");
+    } catch (e) {
+      setError((e as Error).message);
+      setEliminando(false);
+    }
+  }
+
+  const [generandoDescripcion, setGenerandoDescripcion] = useState(false);
+
+  // Botón "Generar automática": arma la descripción a partir de los
+  // componentes como punto de partida (editable después) — ya no se hace
+  // sola en cada cambio de receta, porque pisaría una descripción escrita a
+  // mano (ej. "Pollo entero, peso variable" para un combo de piezas enteras).
+  async function generarDescripcionAutomatica() {
+    if (!productoActual) return;
+    setGenerandoDescripcion(true);
+    try {
+      const actualizado = await api.productos.generarDescripcionCombo(productoActual.id);
+      setProductoActual(actualizado);
+      actualizarCampo("descripcionCorta", actualizado.descripcionCorta ?? "");
+      mostrarToast("Descripción generada", "Se armó a partir de los componentes del combo — puedes editarla y guardar.");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setGenerandoDescripcion(false);
     }
   }
 
@@ -862,13 +902,24 @@ export default function ProductoForm() {
             value={form.descripcionCorta}
             onChange={(e) => actualizarCampo("descripcionCorta", e.target.value)}
             placeholder="Frase corta para la tarjeta de producto (opcional)"
-            disabled={form.esCombo}
           />
           {form.esCombo && (
-            <span className="ayuda">
-              Se arma sola a partir de los componentes del combo (arriba) — se actualiza cada vez que agregas o
-              quitas uno.
-            </span>
+            <>
+              <span className="ayuda">
+                Solo se muestra en la página web (no en la boleta ni en Caja). Útil para avisar que un combo trae
+                piezas enteras de peso variable (ej. "Incluye pollo entero, el peso puede variar").
+              </span>
+              {!esNuevo && (
+                <button
+                  type="button"
+                  className="boton boton-chico"
+                  onClick={generarDescripcionAutomatica}
+                  disabled={generandoDescripcion || listaComponentes.length === 0}
+                >
+                  {generandoDescripcion ? "Generando…" : "Generar automática (según componentes)"}
+                </button>
+              )}
+            </>
           )}
         </label>
 
@@ -958,6 +1009,11 @@ export default function ProductoForm() {
           <button type="submit" className="boton boton-primario" disabled={guardando}>
             {guardando ? "Guardando..." : "Guardar"}
           </button>
+          {!esNuevo && productoActual && (
+            <button type="button" className="boton boton-peligro" onClick={eliminarProducto} disabled={eliminando}>
+              {eliminando ? "Eliminando..." : "Eliminar producto"}
+            </button>
+          )}
         </div>
       </form>
 

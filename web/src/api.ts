@@ -1475,6 +1475,10 @@ export const api = {
       post<ProductoConCosto>(`/api/productos/${id}/combo-componentes`, { componenteProductoId, cantidad }),
     quitarComponenteCombo: (id: number, componenteId: number) =>
       del<ProductoConCosto>(`/api/productos/${id}/combo-componentes/${componenteId}`),
+    // Botón "Generar automática" de la descripción corta de un combo — arma
+    // el texto a partir de los componentes como punto de partida (la
+    // descripción en sí queda editable a mano, ver ProductoForm).
+    generarDescripcionCombo: (id: number) => post<ProductoConCosto>(`/api/productos/${id}/generar-descripcion-combo`, {}),
     categorizarMasivo: (productoIds: number[], categoriaId: number) =>
       post<{ actualizados: number }>("/api/productos/categorizar-masivo", { productoIds, categoriaId }),
     eliminarMasivo: (productoIds: number[]) =>

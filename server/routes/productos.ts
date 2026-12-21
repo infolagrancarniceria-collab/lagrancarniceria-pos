@@ -472,13 +472,11 @@ productosRouter.post("/", async (req, res) => {
     if (eanExistente) return res.status(409).json({ error: "Ya existe un producto con ese código de barras" });
   }
 
-  // La descripción corta de un combo se arma sola a partir de sus
-  // componentes (ver regenerarDescripcionCombo) — un combo recién creado
-  // todavía no tiene ninguno, así que nace en null, ignorando lo que haya
-  // llegado en el campo (el formulario ya lo deja de solo lectura, pero se
-  // refuerza acá para no depender solo del frontend).
+  // La descripción corta es siempre manual (también para un combo, ver
+  // "Descripción manual en combos" — el botón "Generar automática" la
+  // rellena como punto de partida, pero no se fuerza acá).
   const producto = await prisma.producto.create({
-    data: { ...data, codigoBarras: data.codigoBarras || null, descripcionCorta: data.esCombo ? null : data.descripcionCorta },
+    data: { ...data, codigoBarras: data.codigoBarras || null },
     include: { categoria: true },
   });
   void sincronizarCatalogoConWeb();
@@ -517,15 +515,11 @@ productosRouter.put("/:id", async (req, res) => {
     if (eanExistente) return res.status(409).json({ error: "Ya existe un producto con ese código de barras" });
   }
 
-  // Igual que en el create: si es combo, la descripción corta la maneja
-  // regenerarDescripcionCombo, no este endpoint — se ignora lo que venga en
-  // el campo y se deja la que ya estaba.
   const producto = await prisma.producto.update({
     where: { id },
     data: {
       ...data,
       codigoBarras: data.codigoBarras || null,
-      descripcionCorta: data.esCombo ? undefined : data.descripcionCorta,
       // Cualquier edición y guardado desde el formulario normal cuenta como
       // "revisado" — saca al producto de la pestaña "Revisión rápida" de
       // Productos sin necesidad de un botón aparte.
@@ -597,11 +591,12 @@ productosRouter.put("/:id/web", async (req, res) => {
 
 // --- Combos: qué productos reales trae adentro un producto "combo" ---
 //
-// La descripción corta de un combo (lo que ve el cliente en la web bajo el
-// nombre) se arma sola a partir de sus componentes, en vez de que alguien
-// la escriba a mano — así queda siempre al día apenas se cambia la
-// receta, que es justo el flujo que se espera acá (armar y reajustar
-// combos seguido).
+// La descripción corta (lo que ve el cliente en la web bajo el nombre) es un
+// campo manual como en cualquier producto — útil para combos de piezas
+// enteras (ej. "pollo entero"), donde el peso varía y no tiene sentido una
+// lista de cantidades fijas. "Generar automática" (endpoint de abajo) sigue
+// ofreciendo armarla sola a partir de los componentes como punto de partida,
+// pero ya no se fuerza en cada cambio de receta.
 function formatoCantidadComponente(cantidad: number, flagBalanza: string): string {
   return flagBalanza === "NORMAL" ? `${cantidad} un.` : `${cantidad} kg`;
 }
@@ -649,7 +644,6 @@ productosRouter.post("/:id/combo-componentes", async (req, res) => {
   }
 
   await prisma.comboComponente.create({ data: { comboProductoId: id, componenteProductoId, cantidad } });
-  await regenerarDescripcionCombo(id);
   void sincronizarCatalogoConWeb();
 
   const actualizado = await prisma.producto.findUnique({
@@ -667,13 +661,29 @@ productosRouter.delete("/:id/combo-componentes/:componenteId", async (req, res) 
   if (!fila || fila.comboProductoId !== id) return res.status(404).json({ error: "Componente no encontrado" });
 
   await prisma.comboComponente.delete({ where: { id: componenteId } });
-  await regenerarDescripcionCombo(id);
   void sincronizarCatalogoConWeb();
 
   const actualizado = await prisma.producto.findUnique({
     where: { id },
     include: { categoria: true, componentesDelCombo: { include: { componenteProducto: { include: { categoria: true } } }, orderBy: { id: "asc" } } },
   });
+  res.json(actualizado);
+});
+
+// Botón "Generar automática" en la ficha del combo: arma la descripción a
+// partir de los componentes como punto de partida (igual que antes se hacía
+// solo, en cada cambio de receta) — ahora es una acción explícita, para no
+// pisar una descripción escrita a mano (ej. "Pollo entero, peso variable").
+productosRouter.post("/:id/generar-descripcion-combo", async (req, res) => {
+  const id = Number(req.params.id);
+  const combo = await prisma.producto.findUnique({ where: { id } });
+  if (!combo) return res.status(404).json({ error: "Producto no encontrado" });
+  if (!combo.esCombo) return res.status(400).json({ error: "Este producto no está marcado como combo" });
+
+  await regenerarDescripcionCombo(id);
+  void sincronizarCatalogoConWeb();
+
+  const actualizado = await prisma.producto.findUnique({ where: { id }, include: { categoria: true } });
   res.json(actualizado);
 });
 
