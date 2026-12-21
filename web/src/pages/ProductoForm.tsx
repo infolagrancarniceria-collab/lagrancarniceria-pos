@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   api,
   formatoCLP,
@@ -90,6 +90,10 @@ export default function ProductoForm() {
   const esNuevo = !id;
   const navigate = useNavigate();
   const { usuario } = useUsuario();
+  const [searchParams] = useSearchParams();
+  // Si se llega desde "Crear combos" (?combo=1), arranca con la casilla
+  // "Es un combo" ya marcada — solo tiene sentido para un producto nuevo.
+  const comboPorUrl = esNuevo && searchParams.get("combo") === "1";
 
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   // Familias de corte disponibles para elegir acá: FAMILIAS_CAMARA (Vacuno,
@@ -184,6 +188,13 @@ export default function ProductoForm() {
     // pesable, así que fuerza Flag balanza al marcarlo.
     setForm((f) => ({ ...f, esCombo: activo, flagBalanza: activo ? "NORMAL" : f.flagBalanza }));
   }
+
+  // Si se llegó desde "Crear combos" con ?combo=1, deja la casilla marcada
+  // sola apenas carga el formulario de un producto nuevo.
+  useEffect(() => {
+    if (comboPorUrl) marcarEsCombo(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comboPorUrl]);
 
   // --- Componentes del combo (búsqueda + agregar/quitar) ---
   // Un combo nuevo arma su lista de componentes en memoria (componentesNuevo)
@@ -584,7 +595,7 @@ export default function ProductoForm() {
         </label>
         <label className="fila-inline">
           <input type="checkbox" checked={form.esCombo} onChange={(e) => marcarEsCombo(e.target.checked)} />
-          Es un combo (junta varios productos en uno, solo se vende por la web)
+          Es un combo (junta varios productos en uno — se vende en el mesón y en la web)
         </label>
         {form.esCombo && (
           <p className="ayuda">

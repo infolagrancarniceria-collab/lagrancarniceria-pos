@@ -9,6 +9,7 @@ import Productos from "./pages/Productos";
 import ProductoForm from "./pages/ProductoForm";
 import CambioMasivo from "./pages/CambioMasivo";
 import MejorMargen from "./pages/MejorMargen";
+import CrearCombos from "./pages/CrearCombos";
 import Historial from "./pages/Historial";
 import Categorias from "./pages/Categorias";
 import Inventario from "./pages/Inventario";
@@ -82,6 +83,7 @@ export default function App() {
             <Route path="/productos/:id" element={<ProductoForm />} />
             <Route path="/cambio-masivo" element={<CambioMasivo />} />
             <Route path="/productos/margenes" element={<MejorMargen />} />
+            <Route path="/productos/combos" element={<CrearCombos />} />
             <Route path="/productos/control-precios" element={<ControlPrecios />} />
             <Route path="/historial" element={<Historial />} />
             <Route path="/categorias" element={<Categorias />} />

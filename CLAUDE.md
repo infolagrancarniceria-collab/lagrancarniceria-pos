@@ -4047,3 +4047,56 @@ una ruta para eso, cae en la regla general ("ruta no encontrada → volver al
 inicio") y termina mostrando la pantalla de Productos — de ahí la
 confusión. **Arreglado** sacando esa línea del menú — "Combos" (que sí
 funciona, en el ítem de arriba) ya cumple ese rol.
+
+### Tercer hallazgo, mismo día: la forma rápida de crear combos (antes "Packs") no había desaparecido, pero quedó mal ubicada
+El usuario, después de instalar la corrección de arriba, reportó que "había
+una forma más sencilla de armar los combos y desapareció" — describiendo
+exactamente lo que hacía la vieja pantalla "Packs" (pegar texto para crear
+varios de una vez, con previsualización, más un formulario manual).
+
+**No había desaparecido de verdad** — al revisar el código, esa misma
+herramienta (pegar texto, mismo formato `Nombre del combo: producto,
+producto - precio`, misma previsualización que nunca adivina) seguía
+funcionando exactamente igual, heredada de cuando se extendió "Combo" para
+reemplazar a "Packs" (ver "Combos: venta en Punto de Venta + carga rápida
+pegando texto" más arriba). El problema real era de **ubicación y
+navegación**, generado por esa misma fusión:
+- Esa herramienta había quedado escondida dentro de la pantalla
+  "Productos", detrás de un botón para desplegarla — no es obvio que esté
+  ahí si uno busca una pantalla propia como la que tenía "Packs".
+- El ítem "🧩 Combos" del menú apuntaba a la pantalla de **márgenes**
+  (para encontrar qué combos conviene armar), no a la herramienta de
+  crearlos — así que buscarlo ahí llevaba a otra cosa, reforzando la
+  sensación de que se había perdido.
+
+**Decidido junto al usuario (le pregunté 3 opciones):** que el ítem
+"🧩 Combos" del menú pase a llevar directo a crear combos; para ver
+márgenes se sigue entrando desde Productos (el botón "Mejor margen" que ya
+estaba ahí).
+
+- **Nueva pantalla "Crear combos"** (`web/src/pages/CrearCombos.tsx`, ruta
+  `/productos/combos`): el panel de "pegar texto" se trasladó aquí tal
+  cual desde Productos (mismo parser, mismo endpoint
+  `POST /api/productos/combos/importar-texto`, sin tocar su lógica), ahora
+  siempre visible en vez de estar detrás de un botón para desplegarlo. Se
+  agregó un botón "+ Crear combo manual" que lleva a
+  `/productos/nuevo?combo=1` — el formulario de producto nuevo, con la
+  casilla "Es un combo" ya marcada sola (antes había que marcarla a mano
+  después de entrar). Un link "📈 Mejor margen" arriba de la pantalla
+  mantiene el camino hacia los márgenes.
+- **Ítem "Combos" del menú** (`web/src/components/Layout.tsx`) ahora
+  apunta a `/productos/combos` en vez de `/productos/margenes`. Productos
+  mantiene su botón "Mejor margen" (sin cambios) y ganó uno nuevo
+  "🧩 Crear combos" como atajo adicional a la pantalla nueva.
+- **Texto desactualizado corregido**: la casilla "Es un combo" en el
+  formulario de producto decía "solo se vende por la web" — ya no es
+  cierto desde que un combo se vende normal en el mesón (confirmado antes,
+  ver la sección de arriba) — se corrigió a "se vende en el mesón y en la
+  web".
+
+Probado de punta a punta con Playwright contra el servidor real: el ítem
+"Combos" del menú lleva a la nueva pantalla; pegar el texto de un combo de
+prueba con 2 productos reales lo previsualiza sin error y lo crea (aparece
+en Productos marcado "(combo)"); el botón "+ Crear combo manual" lleva al
+formulario de producto nuevo con la casilla ya marcada y el texto corregido
+— datos de prueba (2 productos y 1 combo) eliminados después.
